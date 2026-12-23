@@ -14,7 +14,7 @@ struct NotificationSection: View {
     @Binding var showSetup: Bool
     @State private var testing = false
 
-    enum NotifierState: Equatable { case unknown, notInstalled, noKey, stopped, running }
+    enum NotifierState: Equatable { case unknown, checkFailed, notInstalled, noKey, stopped, running }
 
     var body: some View {
         Section {
@@ -28,6 +28,9 @@ struct NotificationSection: View {
                 }
             } else if push.authorization == .notDetermined {
                 Button("Allow notifications") { Task { await push.requestIfNeeded(); await push.upload(to: store) } }
+            }
+            if notifier == .checkFailed {
+                Button("Check again") { notifier = .unknown; Task { await refresh() } }
             }
             Button(notifier == .running ? "Reinstall on \(store.machineTitle)…" : "Set up on \(store.machineTitle)…") { showSetup = true }
                 .disabled(store.phase != .connected)
@@ -60,6 +63,7 @@ struct NotificationSection: View {
     private var notifierText: String {
         switch notifier {
         case .unknown: store.phase == .connected ? "Checking…" : "Not connected"
+        case .checkFailed: "Couldn't check"
         case .notInstalled: "Not set up"
         case .noKey: "Needs an APNs key"
         case .stopped: "Installed, not running"
@@ -78,7 +82,12 @@ struct NotificationSection: View {
     private func refresh() async {
         guard store.phase == .connected else { notifier = .unknown; return }
         let script = #"d="$HOME/.config/herdr-ios"; [ -f "$d/herdr-notify.py" ] || { echo none; exit 0; }; [ -f "$d/apns.json" ] || { echo nokey; exit 0; }; if systemctl --user is-active --quiet herdr-notify 2>/dev/null || pgrep -f herdr-notify.py >/dev/null; then echo running; else echo stopped; fi"#
-        guard let r = try? await store.exec(argv: ["sh", "-c", script], cwd: nil, on: nil, timeout: 10, input: nil) else { return }
+        let r = try? await store.exec(argv: ["sh", "-c", script], cwd: nil, on: nil, timeout: 10, input: nil)
+        if Task.isCancelled { return }      // another check is on its way
+        guard let r, r.code == 0, !r.timedOut else {
+            notifier = store.phase == .connected ? .checkFailed : .unknown
+            return
+        }
         switch String(decoding: r.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) {
         case "running": notifier = .running
         case "stopped": notifier = .stopped
@@ -107,7 +116,7 @@ struct NotificationSection: View {
 struct NotifierSetup: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var keyID = ""
+    @State private var keyID = APNsKeyID()
     @State private var teamID = Push.shared.teamID ?? ""
     @State private var keyPEM: String?
     @State private var keyName: String?
@@ -126,7 +135,7 @@ struct NotifierSetup: View {
                             if keyPEM != nil { Image(systemName: "checkmark").foregroundStyle(HC.done) }
                         }
                     }
-                    TextField("Key ID", text: $keyID)
+                    TextField("Key ID", text: $keyID.text)
                         .textInputAutocapitalization(.characters).autocorrectionDisabled()
                         .font(HF.mono(15))
                     TextField("Team ID", text: $teamID)
@@ -163,14 +172,13 @@ struct NotifierSetup: View {
                     error = "That file isn't an APNs .p8 key."; return
                 }
                 keyPEM = text; keyName = url.lastPathComponent; error = nil
-                // AuthKey_ABCDE12345.p8 names its key id.
-                if keyID.isEmpty, let m = url.lastPathComponent.firstMatch(of: /AuthKey_([A-Z0-9]{10})/) { keyID = String(m.1) }
+                keyID.choseFile(named: url.lastPathComponent)
             }
         }
     }
 
     private var canInstall: Bool {
-        step == nil && keyPEM != nil && keyID.count == 10 && teamID.count == 10 && store.phase == .connected
+        step == nil && keyPEM != nil && keyID.text.count == 10 && teamID.count == 10 && store.phase == .connected
     }
 
     private func install() {
@@ -178,7 +186,7 @@ struct NotifierSetup: View {
             error = "The notifier script is missing from the app."; return
         }
         error = nil
-        let apns: [String: Any] = ["key_id": keyID, "team_id": teamID, "bundle_id": Bundle.main.bundleIdentifier ?? "",
+        let apns: [String: Any] = ["key_id": keyID.text, "team_id": teamID, "bundle_id": Bundle.main.bundleIdentifier ?? "",
                                    "key_path": "~/.config/herdr-ios/AuthKey.p8"]
         let unit = """
         [Unit]
