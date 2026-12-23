@@ -30,13 +30,14 @@ final class PaletteTests: XCTestCase {
         let selectedRow = ["background", "selected"], pressedRow = ["background", "hover"]
         let bubble = ["canvas", "accent@0.16"], question = ["canvas", "blocked@0.12"]
         let ask = ["canvas", "accent@0.1"], onPicture = ["#ffffff", "#000000@0.62"]     // a white picture is the worst
+        let faded = ["canvas", "accent@0.2"]
         return [
             // Plain text
             Pair("foreground", on: ["canvas"], used: "titles, Chat, the current page dot"),
             Pair("foreground", on: ["background"], used: "names in cards (Home, New agent, connect form)"),
             Pair("foreground", on: selectedRow, used: "Home: the selected row on iPad"),
             Pair("foreground", on: pressedRow, used: "Home: a pressed row"),
-            Pair("foreground", on: ["raised"], used: "question card: an option; Chat: a message from an agent"),
+            Pair("foreground", on: ["raised"], used: "question card: an option; Chat: a message from an agent; review: what became of an answer, a comment (on glass, about this grey)"),
             Pair("foreground", on: [form], used: "Settings rows"),
             Pair("foreground", on: bubble, used: "Chat: your message"),
             Pair("foreground", on: question, used: "question card: the question"),
@@ -46,6 +47,8 @@ final class PaletteTests: XCTestCase {
             Pair("muted", on: selectedRow, used: "Home: an idle agent's name in the selected row on iPad"),
             Pair("muted", on: pressedRow, used: "Home: an idle agent's name in a pressed row"),
             Pair("muted", on: ["raised"], used: "question card: an option's detail; Chat: a note or command, who a message is from"),
+            Pair("muted", on: ["raised"], used: "review: whether the agent was told, whose comment it is, why you can't answer (on glass, about this grey)"),
+            Pair("muted", on: faded, used: "review: 'Saving…', and 'Approve' and Send while they can't be used"),
             Pair("muted", on: [form], used: "Settings: values"),
             Pair("muted", on: ask, used: "review: where to answer"),
             Pair("muted", on: ["chrome"], used: "'All reviews' in the iPad sidebar when none waits"),
@@ -66,10 +69,10 @@ final class PaletteTests: XCTestCase {
             Pair("#ffffff", on: onPicture, used: "review: 'Before', 'After', a caption and the buttons on a picture"),
             Pair("accent", on: ["background"], used: "review: 'Try again' in a note; links in a table; checkmarks in New agent"),
             Pair("accent", on: [form], used: "Settings: buttons"),
-            Pair("accent", on: ["raised"], used: "Chat: a link in an agent's message"),
+            Pair("accent", on: ["raised"], used: "Chat: a link in an agent's message; review: 'Copy', 'Show all' and the sign of an answer (on glass, about this grey)"),
             Pair("accent", on: bubble, used: "Chat: a link in your message"),
             Pair("accent", on: question, used: "question card: 'Open Terminal'"),
-            Pair("accent_foreground", on: ["accent"], used: "main buttons, 'New agent' +, Send, a latched key"),
+            Pair("accent_foreground", on: ["accent"], used: "main buttons, 'New agent' +, Send, a latched key; review: 'Approve', 'Tell the agent'"),
             Pair("#ffffff", on: [Palette.light["accent"]!], used: "Settings: 'Connect' when a machine is swiped"),
             Pair("#ffffff", on: [Palette.light["blocked"]!], used: "Settings: 'Remove' when a machine is swiped"),
             // Status

@@ -65,7 +65,7 @@ struct ReviewComment: View {
             if whole > shown + 1 {
                 Button("Show all", action: open)
                     .font(HF.ui(13.5, .semibold, relativeTo: .footnote)).foregroundStyle(HC.accent)
-                    .frame(minHeight: 36).contentShape(.rect).buttonStyle(.plain)
+                    .frame(minHeight: 44).contentShape(.rect).buttonStyle(.plain)
                     .accessibilityLabel("Show the whole comment")
             }
         }

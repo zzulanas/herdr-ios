@@ -46,12 +46,52 @@ final class PolishTests: XCTestCase {
         assertTouchable(button("Checkout totals"), "a review")
         assertTouchable(app.buttons["All reviews"], "'All reviews'")
         launch(open: "review:change", ["HERDR_DEMO_REVIEWS": "1"])
-        assertTouchable(app.buttons["Open agent"], "'Open agent'")
+        for name in ["Approve", "Comment", "review-terminal"] { assertTouchable(app.buttons[name], name) }
+        answerAfterSomeoneElse()
+        for name in ["Copy your comment", "Show the whole comment", "review-terminal"] { assertTouchable(app.buttons[name].firstMatch, name) }
         launch(open: "review:change", ["HERDR_DEMO_REVIEWS": "unloaded"])
         assertTouchable(app.buttons["Connect"], "'Connect'")
     }
 
+    /// Someone's long comment was there first, so the bar shows both: the most it ever has to.
+    private func answerAfterSomeoneElse(largest: Bool = false) {
+        launch(open: "review:change", ["HERDR_DEMO_REVIEWS": "1", "HERDR_DEMO_ANSWER": "elsewhere-long"], largest: largest)
+        let comment = app.buttons["Comment"]
+        XCTAssertTrue(comment.waitForExistence(timeout: 10)); comment.tap()
+        let field = app.descendants(matching: .any).matching(identifier: "review-comment").firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5)); field.tap()
+        field.typeText("Ship it" + String(repeating: ", but only after the release notes are done", count: 8))
+        app.buttons["review-send"].tap()
+        XCTAssertTrue(app.buttons["Copy your comment"].waitForExistence(timeout: 10), "the answer's status isn't shown")
+        sleep(1)
+    }
+
     // MARK: Largest text
+
+    /// Taller than the screen: its text scrolls to the end, and its button stays.
+    func testAnswerStatusScrollsOnItsSide() {
+        answerAfterSomeoneElse(largest: true)
+        saveShot(app, "xxxl-answer", in: self)
+        XCUIDevice.shared.orientation = .landscapeLeft; sleep(2)
+        let status = app.scrollViews["review-status"], terminal = app.buttons["review-terminal"]
+        let window = app.windows.firstMatch.frame, bar = app.navigationBars.firstMatch.frame
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        saveShot(app, "xxxl-land-answer", in: self)
+        XCTAssertGreaterThan(status.frame.minY, bar.maxY - 1, "the status is under the bar")
+        XCTAssertGreaterThan(status.frame.height, 60, "there's no room left to read it")
+        XCTAssertLessThan(terminal.frame.maxY, window.maxY, "the button runs off the bottom")
+        XCTAssertTrue(terminal.isHittable, "Terminal can't be tapped")
+        let title = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Commented'")).firstMatch
+        XCTAssertGreaterThan(title.frame.minY, status.frame.minY - 1, "it doesn't start at its top")
+        // The last thing in it is the way to the rest of your own comment.
+        let all = app.buttons.matching(NSPredicate(format: "label == 'Show the whole comment'"))
+        XCTAssertEqual(all.count, 2)
+        let last = all.element(boundBy: 1)
+        for _ in 0..<8 where last.frame.maxY > status.frame.maxY + 1 { status.swipeUp(velocity: .slow) }
+        XCTAssertLessThanOrEqual(last.frame.maxY, status.frame.maxY + 1, "can't scroll to the end")
+        XCTAssertTrue(last.isHittable, "can't scroll to the end")
+        saveShot(app, "xxxl-land-answer-end", in: self)
+    }
 
     func testLargestText() {
         launch(largest: true)
