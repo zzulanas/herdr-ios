@@ -48,7 +48,7 @@ final class PaletteTests: XCTestCase {
             Pair("muted", on: pressedRow, used: "Home: an idle agent's name in a pressed row"),
             Pair("muted", on: ["raised"], used: "question card: an option's detail; Chat: a note or command, who a message is from"),
             Pair("muted", on: ["raised"], used: "review: whether the agent was told, whose comment it is, why you can't answer (on glass, about this grey)"),
-            Pair("muted", on: faded, used: "review: 'Saving…', and 'Approve' and Send while they can't be used"),
+            Pair("foreground", on: faded, used: "review: 'Saving…'"),
             Pair("muted", on: [form], used: "Settings: values"),
             Pair("muted", on: ask, used: "review: where to answer"),
             Pair("muted", on: ["chrome"], used: "'All reviews' in the iPad sidebar when none waits"),

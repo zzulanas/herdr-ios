@@ -71,7 +71,7 @@ struct ReviewAnswerBar: View {
         HStack(spacing: 8) {
             Button { if let card { reviews.answer(card, at: place, .approve) } } label: {
                 HStack(spacing: 7) {
-                    if saving { ProgressView().controlSize(.small).tint(HC.muted) } else { Image(systemName: "checkmark") }
+                    if saving { ProgressView().controlSize(.small).tint(HC.fg) } else { Image(systemName: "checkmark") }
                     Text(saving ? "Saving…" : "Approve").lineLimit(1).minimumScaleFactor(0.7)
                 }
                 .font(HF.ui(16, .semibold)).foregroundStyle(ink(canAnswer))
@@ -90,8 +90,8 @@ struct ReviewAnswerBar: View {
 
     private var canAnswer: Bool { online && !saving }
 
-    /// A main button while it can't be used, too: "Saving…" is there to be read.
-    private func ink(_ enabled: Bool) -> Color { enabled ? HC.accentFg : HC.muted }
+    /// "Saving…" is there to be read, and the glass under it is lighter than its tint: grey was 3.5:1 there.
+    private func ink(_ enabled: Bool) -> Color { enabled ? HC.accentFg : saving ? HC.fg : HC.muted }
     private func fill(_ enabled: Bool) -> Color { HC.accent.opacity(enabled ? 1 : 0.2) }
 
     private func side(_ title: String, _ symbol: String, wide: Bool = false, _ run: @escaping () -> Void) -> some View {
@@ -138,7 +138,7 @@ struct ReviewAnswerBar: View {
                 .glassEffect(.regular, in: .rect(cornerRadius: 22))
             Button { if let card { reviews.answer(card, at: place, .comment) } } label: {
                 Group {
-                    if saving { ProgressView().controlSize(.small).tint(HC.muted) }
+                    if saving { ProgressView().controlSize(.small).tint(HC.fg) }
                     else { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)) }
                 }
                 .foregroundStyle(ink(ready)).frame(width: 44, height: 44)

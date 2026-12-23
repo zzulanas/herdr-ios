@@ -181,6 +181,8 @@ final class PolishTests: XCTestCase {
         for name in ["Name", "Host", "Other address", "Port", "User"] { XCTAssertTrue(field(name).waitForExistence(timeout: 5), "no field called \(name)") }
         XCTAssertTrue(app.buttons["Share key"].exists)
         saveShot(app, "form", in: self)
+        for _ in 0..<4 where !app.buttons["Save and connect"].isHittable { app.swipeUp() }
+        saveShot(app, "form-end", in: self)
     }
 
     func testTheTerminalHasAName() {
