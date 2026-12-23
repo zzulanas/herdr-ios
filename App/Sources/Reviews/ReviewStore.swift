@@ -20,6 +20,12 @@ final class ReviewStore {
     @ObservationIgnored weak var app: AppStore?
     @ObservationIgnored private let loader: ReviewLoader
     @ObservationIgnored private let pictures = NSCache<NSString, UIImage>()
+    /// Those still on screen after `pictures` let go of them, so they aren't decoded a second time.
+    @ObservationIgnored private let shown = NSMapTable<NSString, UIImage>.strongToWeakObjects()
+    @ObservationIgnored private let decoder = PictureDecoder()
+    @ObservationIgnored private var decoding: [NSString: Task<UIImage, Error>] = [:]
+    /// Cards on a screen, or under one: they keep their files until they are left.
+    @ObservationIgnored private var open: Set<ReviewLoader.Place> = []
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var readAgain = false
 
@@ -35,7 +41,8 @@ final class ReviewStore {
 
     // MARK: The index
 
-    var core: String? { app?.hello?.coreID }
+    /// Nil also for a core that doesn't say who it is: its cards could be taken for another's.
+    var core: String? { app?.hello.flatMap { $0.coreID.isEmpty ? nil : $0.coreID } }
     var list: List? { core.flatMap { lists[$0] } }
     var index: ReviewIndex? { if case .index(let i) = list { i } else { nil } }
     func entry(_ place: ReviewLoader.Place) -> ReviewIndex.Entry? {
@@ -49,25 +56,41 @@ final class ReviewStore {
         guard !reading else { return }
         reading = true
         Task {
+            var retried = false
             while readAgain {
                 readAgain = false
-                await read()
+                if await !read(), !retried {
+                    // Home says nothing about a failed read, so don't wait for the next change.
+                    retried = true
+                    try? await Task.sleep(for: .seconds(3))
+                    readAgain = true
+                }
             }
             reading = false
         }
     }
 
-    private func read() async {
-        guard let app, let core, app.phase == .connected else { return }
+    /// False: it failed, though connected.
+    private func read() async -> Bool {
+        guard let app, let core, app.phase == .connected else { return true }
         do {
             let doc = try await document(app)
-            guard self.core == core else { return }
+            guard self.core == core else { return true }
             let list: List
-            do { list = .index(try ReviewIndex(json: doc)) } catch { list = .unreadable(error.localizedDescription) }
+            do {
+                let index = try ReviewIndex(json: doc)
+                list = .index(index)
+                let keep = Set(index.cards.map(\.id)).union(open.filter { $0.core == core }.map(\.card))
+                Task { await loader.keep(only: keep, core: core) }
+            } catch { list = .unreadable(error.localizedDescription) }
             if lists[core] != list { lists[core] = list }
             failure = nil
+            return true
         } catch {
-            if self.core == core { failure = error.localizedDescription }
+            if self.core == core {
+                failure = (error as? HerdrError)?.kind == "timeout" ? "There was \(ReviewLoadError.slow)." : error.localizedDescription
+            }
+            return false
         }
     }
 
@@ -124,7 +147,24 @@ final class ReviewStore {
         return (try? await loader.isThere(place, link: link)) == false
     }
 
-    func forget(_ place: ReviewLoader.Place) { Task { await loader.forget(place) } }
+    func opened(_ place: ReviewLoader.Place) { open.insert(place) }
+
+    /// Its screen is closed. A card that was deleted, or left the list, goes from this phone too.
+    func left(_ place: ReviewLoader.Place, gone: Bool) {
+        open.remove(place)
+        var unlisted = false
+        if case .index(let index) = lists[place.core] { unlisted = !index.cards.contains { $0.id == place.card } }
+        if gone || unlisted { Task { await loader.forget(place) } }
+    }
+
+    /// Call once a machine was removed, or another core answers for it: that core's cards and
+    /// pictures go from this phone, unless a saved machine still is, or may be, the same box.
+    func forget(core: String?) {
+        guard let core, app?.machines.contains(where: { $0.lastCore == core }) != true else { return }
+        lists[core] = nil
+        pictures.removeAllObjects()
+        Task { await loader.forget(core: core) }
+    }
 
     // MARK: Pictures
 
@@ -157,9 +197,7 @@ final class ReviewStore {
 
     func load(_ name: String, at place: ReviewLoader.Place, _ update: (Picture) -> Void) async {
         var picture = Picture()
-        if pictures.object(forKey: key(name, place, .block)) == nil,
-           let small = try? await loader.thumbnail(of: name, at: place, link: link(place.core)),
-           let image = try? await decode(small, .block), !Task.isCancelled {
+        if ready(key(name, place, .block)) == nil, let image = await preview(name, at: place), !Task.isCancelled {
             picture = Picture(image: image, isPreview: true)
             update(picture)
         }
@@ -170,6 +208,12 @@ final class ReviewStore {
             picture.error = error as? ReviewLoadError ?? .failed(error.localizedDescription)
             update(picture)
         }
+    }
+
+    /// The small version, if there is one.
+    func preview(_ name: String, at place: ReviewLoader.Place) async -> UIImage? {
+        guard let small = try? await loader.thumbnail(of: name, at: place, link: link(place.core)) else { return nil }
+        return try? await decoder.decode(small, pixels: Size.block.rawValue)
     }
 
     func picture(_ name: String, at place: ReviewLoader.Place, size: Size, priority: ReviewLoader.Priority) async throws -> UIImage {
@@ -185,16 +229,26 @@ final class ReviewStore {
     private func cached(_ name: String, _ place: ReviewLoader.Place, _ size: Size,
                         _ data: (ReviewLink?) async throws -> Data) async throws -> UIImage {
         let key = self.key(name, place, size)
-        if let image = pictures.object(forKey: key) { return image }
-        let image = try await decode(try await data(link(place.core)), size)
+        if let image = ready(key) { return image }
+        let file = try await data(link(place.core))
+        // Another view may have asked for the same one meanwhile.
+        if let image = ready(key) { return image }
+        if let running = decoding[key] { return try await running.value }
+        let task = Task { [decoder] in try await decoder.decode(file, pixels: size.rawValue) }
+        decoding[key] = task
+        defer { decoding[key] = nil }
+        let image = try await task.value
         pictures.setObject(image, forKey: key, cost: (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0))
+        shown.setObject(image, forKey: key)
         return image
     }
 
-    private func decode(_ data: Data, _ size: Size) async throws -> UIImage {
-        try await Task.detached(priority: .userInitiated) {
-            UIImage(cgImage: try ReviewImage.decode(data, pixels: size.rawValue))
-        }.value
+    private func ready(_ key: NSString) -> UIImage? { pictures.object(forKey: key) ?? shown.object(forKey: key) }
+
+    /// One picture at a time: shrinking a big GIF or interlaced PNG needs all of it in memory, up to
+    /// about 250 MB. `decode` has no `await` in it, so the actor finishes one before the next.
+    private actor PictureDecoder {
+        func decode(_ data: Data, pixels: Int) throws -> UIImage { UIImage(cgImage: try ReviewImage.decode(data, pixels: pixels)) }
     }
 
     #if DEBUG

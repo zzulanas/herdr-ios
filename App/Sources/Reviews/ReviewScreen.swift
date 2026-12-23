@@ -6,14 +6,13 @@ struct ReviewScreen: View {
     let place: ReviewLoader.Place
     @Environment(AppStore.self) private var store
     @Environment(Navigator.self) private var nav
+    @Environment(ReviewPresenter.self) private var presenter
     @Environment(\.openURL) private var openURL
     @State private var card: ReviewCard?
     @State private var error: ReviewLoadError?
     /// The machine doesn't have it any more, though this phone does.
     @State private var gone = false
     @State private var attempt = 0
-    @State private var gallery: ReviewGallery.Start?
-    @State private var asked: URL?
 
     /// What makes it worth loading again.
     private struct LoadKey: Hashable { var online: Bool, listed: Bool, attempt: Int }
@@ -24,7 +23,8 @@ struct ReviewScreen: View {
             VStack(alignment: .leading, spacing: 18) {
                 if let card {
                     header(card, answered: entry?.state == .answered)
-                    if let ask = card.ask { question(ask) }
+                    if let ask = card.ask { question(ask, answered: entry?.state == .answered) }
+                    else if entry?.state == .waiting, agent != nil { whereToAnswer }
                     ForEach(Array(card.blocks.enumerated()), id: \.offset) { _, block in self.block(block) }
                     if !card.links.isEmpty { links(card.links) }
                 } else {
@@ -42,14 +42,15 @@ struct ReviewScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) { if let agent { openAgent(agent) } }
         .task(id: LoadKey(online: store.reviews.isOnline(place.core), listed: entry != nil, attempt: attempt)) { await load() }
-        .onDisappear { if gone { store.reviews.forget(place) } }
-        .fullScreenCover(item: $gallery) { ReviewGallery(place: place, start: $0) }
-        .alert("Open \(asked.flatMap { ReviewCard.Link.host(of: $0.absoluteString) } ?? "link")?",
-               isPresented: Binding { asked != nil } set: { if !$0 { asked = nil } }, presenting: asked) { url in
-            Button("Open") { openURL(url) }
-            Button("Cancel", role: .cancel) {}
-        } message: { Text($0.absoluteString) }
+        .onAppear { store.reviews.opened(place) }
+        .onDisappear {
+            // Not when it's only covered, as by its agent: Back returns to it.
+            let covered = store.reviews.core == place.core && (nav.selection == .review(place) || nav.path.contains(.review(place)))
+            if !covered { store.reviews.left(place, gone: gone) }
+        }
     }
+
+    private func show(_ start: ReviewGallery.Start) { presenter.picture = ReviewPresenter.Picture(place: place, start: start) }
 
     private func load() async {
         do {
@@ -87,12 +88,18 @@ struct ReviewScreen: View {
         return parts.joined(separator: " · ")
     }
 
-    private func question(_ ask: String) -> some View {
+    private var whereToAnswer: some View {
+        Text("Answer in the agent's terminal.").font(HF.ui(13, relativeTo: .footnote)).foregroundStyle(HC.muted)
+    }
+
+    private func question(_ ask: String, answered: Bool) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text("The agent asks").font(HF.ui(12.5, .semibold, relativeTo: .footnote)).foregroundStyle(HC.accent)
             Text(ask).font(HF.ui(17, .semibold)).foregroundStyle(HC.fg)
             if agent == nil, isOnline {
                 Text("Its terminal isn't there any more.").font(HF.ui(13, relativeTo: .footnote)).foregroundStyle(HC.muted)
+            } else if agent != nil, !answered {
+                whereToAnswer
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -106,16 +113,16 @@ struct ReviewScreen: View {
     @ViewBuilder private func block(_ block: ReviewCard.Block) -> some View {
         switch block {
         case .compare(let before, let after, let caption):
-            ReviewCompare(place: place, before: before, after: after, caption: caption) { gallery = $0 }
+            ReviewCompare(place: place, before: before, after: after, caption: caption, open: show)
         case .image(let src, let alt, let caption):
-            ReviewImageBlock(place: place, name: src, alt: alt, caption: caption) { gallery = $0 }
+            ReviewImageBlock(place: place, name: src, alt: alt, caption: caption, open: show)
         case .facts(let facts):
             ReviewFacts(facts: facts)
         case .text(let md):
             // Its images aren't loaded: the inline text only keeps their descriptions.
             ChatMarkdown(text: md)
                 .environment(\.openURL, OpenURLAction { url in
-                    if ReviewCard.Link.host(of: url.absoluteString) != nil { asked = url }
+                    if ReviewCard.Link.host(of: url.absoluteString) != nil { presenter.link = ReviewPresenter.Link(url: url, core: place.core) }
                     else { store.toast("Link not opened", body: "Only plain https links open from a review.", level: "error") }
                     return .handled
                 })

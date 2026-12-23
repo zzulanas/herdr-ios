@@ -5,8 +5,9 @@ import XCTest
 final class ReviewTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
-    private func launch(_ reviews: String, open: String? = nil, args: [String] = []) -> XCUIApplication {
+    private func launch(_ reviews: String, open: String? = nil, args: [String] = [], env: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication()
+        app.launchEnvironment.merge(env) { $1 }
         app.launchEnvironment["HERDR_DEMO"] = "1"
         app.launchEnvironment["HERDR_DEMO_REVIEWS"] = reviews
         if let open { app.launchEnvironment["HERDR_DEBUG_OPEN"] = open }
@@ -77,6 +78,7 @@ final class ReviewTests: XCTestCase {
         sleep(1)
         saveShot(app, "review-change", in: self)
         XCTAssertTrue(text(app, "OK to mark the PR ready?").exists)
+        XCTAssertTrue(text(app, "Answer in the agent's terminal").exists)
         XCTAssertEqual(value(slider), "50 percent after")
         // Tap to swap, away from the line.
         slider.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.3)).tap()
@@ -123,6 +125,65 @@ final class ReviewTests: XCTestCase {
         XCTAssertTrue(button(app, "A: one picture per row").waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Open agent"].exists)
         saveShot(app, "review-question", in: self)
+    }
+
+    // MARK: Taps on pushes, with a picture over the whole screen
+
+    private func openPictureThenTap(_ push: String, env: [String: String] = [:]) -> XCUIApplication {
+        let app = launch("1", open: "review:change", env: env.merging(["HERDR_DEBUG_ON_RETURN": push]) { $1 })
+        let full = app.buttons["Before and after, full screen"]
+        XCTAssertTrue(full.waitForExistence(timeout: 15), "no picture")
+        full.tap()
+        XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 5), "no full screen")
+        XCUIDevice.shared.press(.home)
+        sleep(1)
+        app.activate()
+        return app
+    }
+    private func isOpen(_ app: XCUIApplication, _ address: String) -> Bool {
+        app.navigationBars.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "· " + address))
+            .firstMatch.waitForExistence(timeout: 10)
+    }
+    private func expectNoPicture(_ app: XCUIApplication, _ why: String) {
+        XCTAssertTrue(app.buttons["Close"].waitForNonExistence(timeout: 5), why)
+        XCTAssertFalse(app.images.matching(identifier: "zoomed-picture").firstMatch.exists, why)
+    }
+
+    func testATappedPushClosesTheFullScreenPicture() {
+        let app = openPictureThenTap("t14")
+        expectNoPicture(app, "the picture covers the agent")
+        XCTAssertTrue(isOpen(app, "t14"), "the agent didn't open")
+        saveShot(app, "review-push-same-machine", in: self)
+    }
+
+    func testChangingMachinesClosesTheFullScreenPicture() {
+        let app = openPictureThenTap(#"{"t":"t15","core":"0ddba11facade123","name":"other-box"}"#, env: ["HERDR_DEMO_MACHINES": "1"])
+        XCTAssertTrue(app.staticTexts["Connecting to other-box"].waitForExistence(timeout: 5), "it doesn't change machines")
+        expectNoPicture(app, "my-box's picture covers other-box")
+        XCTAssertTrue(isOpen(app, "t15"), "the agent didn't open")
+        XCTAssertTrue(text(app, "Nightly backup check").exists, "it's my-box's t15, not other-box's")
+        expectNoPicture(app, "my-box's picture came back")
+        saveShot(app, "review-push-other-machine", in: self)
+    }
+
+    // MARK: All reviews
+
+    func testALongListOnlyMakesTheRowsInView() {
+        let app = launch("long", open: "reviews")
+        XCTAssertTrue(button(app, "Report-0,").waitForExistence(timeout: 10), "no list")
+        XCTAssertFalse(button(app, "Report-59,").exists, "every row is made, and loads its card, at once")
+        saveShot(app, "reviews-long", in: self)
+    }
+
+    func testBackFromACardReturnsToAllReviews() {
+        let app = launch("many", open: "reviews")
+        XCTAssertTrue(app.staticTexts["Answered"].waitForExistence(timeout: 10))
+        // On iPad the sidebar has the same rows: take the list's, on the right.
+        let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Checkout totals'")).allElementsBoundByIndex
+        rows.max { $0.frame.minX < $1.frame.minX }?.tap()
+        XCTAssertTrue(compare(app).waitForExistence(timeout: 10), "the card didn't open")
+        app.navigationBars.buttons["Reviews"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Answered"].waitForExistence(timeout: 5), "no way back to all reviews")
     }
 
     // MARK: States

@@ -5,7 +5,7 @@ import HerdrKit
 /// Demo review cards: the mock cards HerdrKit's tests use, read from this checkout by a
 /// simulator build, through a stand-in for the machine. Nothing is bundled.
 ///
-/// HERDR_DEMO_REVIEWS picks what there is: "1" (three cards), "many" (six, one answered),
+/// HERDR_DEMO_REVIEWS picks what there is: "1" (three cards), "many" (six, one answered), "long" (60),
 /// "answered" (three, all answered), "empty", "newer" (an index for a newer app), "slow", "offline", "unloaded" (offline, nothing
 /// saved), or what's wrong with every card: "cut", "missing", "deleted", "unreadable". Unset: no index.
 enum DemoReviews {
@@ -24,6 +24,7 @@ enum DemoReviews {
         case "many":
             return three + [Mock(folder: "change", terminal: "t18", minutesAgo: 50, copy: "-2"), Mock(folder: "report", terminal: "t18", minutesAgo: 55, copy: "-2"),
                             Mock(folder: "question", terminal: "t18", minutesAgo: 58, answered: true, copy: "-2")]
+        case "long": return (0..<60).map { Mock(folder: "report", terminal: "t14", minutesAgo: 10 + $0, copy: "-\($0)") }
         case "answered": return three.map { var m = $0; m.answered = true; return m }
         default: return three
         }
@@ -35,6 +36,7 @@ enum DemoReviews {
     private static func json(_ mock: Mock) -> [String: JSONValue] {
         var card = (try? JSONValue.parse(Data(contentsOf: fixtures.appending(path: "\(mock.folder)/card.json"))))?.object ?? [:]
         card["id"] = .string((card["id"]?.string ?? mock.folder) + mock.copy)
+        if mode == "long" { card["title"] = .string("Report\(mock.copy)") }
         card["terminal"] = .string(mock.terminal)
         card["created"] = .number((started.timeIntervalSince1970 - Double(mock.minutesAgo) * 60).rounded())
         if mode == "unreadable" { card["v"] = 2 }

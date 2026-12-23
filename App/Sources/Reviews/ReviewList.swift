@@ -122,6 +122,7 @@ private struct ReviewRow: View {
 /// Every card on the list, also the answered ones.
 struct ReviewList: View {
     @Environment(AppStore.self) private var store
+    @Environment(Navigator.self) private var nav
 
     var body: some View {
         ScrollView {
@@ -138,6 +139,29 @@ struct ReviewList: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    /// Looks like a `CardList`, but each row is the lazy stack's own child: there can be 100, and
+    /// each loads its card and picture when it's made.
+    private func rows(_ entries: [ReviewIndex.Entry], _ core: String) -> some View {
+        ForEach(entries) { entry in
+            let place = ReviewLoader.Place(core: core, card: entry.id)
+            let first = entry.id == entries.first?.id, last = entry.id == entries.last?.id
+            let card = RoundedRectangle(cornerRadius: HM.cardRadius)
+            // Pushed, also on iPad, so Back returns to this list.
+            Button { nav.path.append(.review(place)) } label: { ReviewRow(entry: entry, place: place) }
+                .buttonStyle(RowButtonStyle())
+                .padding(.horizontal, 14)
+                .overlay(alignment: .bottom) {
+                    if !last { Rectangle().fill(HC.border).frame(height: HM.hairline).padding(.leading, 70) }
+                }
+                // The part of one tall card that is behind this row.
+                .background {
+                    card.fill(HC.background).overlay(card.strokeBorder(HC.border, lineWidth: 1))
+                        .padding(.top, first ? 0 : -2 * HM.cardRadius).padding(.bottom, last ? 0 : -2 * HM.cardRadius)
+                }
+                .clipped()
+        }
+    }
+
     @ViewBuilder private var content: some View {
         switch store.reviews.list {
         case .index(let index):
@@ -149,11 +173,11 @@ struct ReviewList: View {
             if let core = store.reviews.core {
                 if !waiting.isEmpty {
                     SectionLabel(title: "To review", count: waiting.count, tint: HC.accent)
-                    ReviewRows(entries: waiting, core: core)
+                    rows(waiting, core)
                 }
                 if !answered.isEmpty {
                     SectionLabel(title: "Answered", count: answered.count)
-                    ReviewRows(entries: answered, core: core)
+                    rows(answered, core)
                 }
             }
             if !index.problems.isEmpty {
@@ -166,7 +190,9 @@ struct ReviewList: View {
             ReviewMessage(symbol: "exclamationmark.triangle", title: "This version can't read these reviews", text: why)
         case nil:
             // First: a read cut off by a lost connection failed too, and trying again needs a connection.
-            if store.phase != .connected {
+            if store.phase == .connected, store.reviews.core == nil {
+                ReviewMessage(symbol: "tray", title: "No reviews", text: "\(store.machineTitle) doesn't say which machine it is. Updating herdr-core there may help.")
+            } else if store.phase != .connected {
                 ReviewMessage(symbol: "bolt.horizontal.circle", title: "Not connected", text: "The reviews load when \(store.machineTitle) is connected.")
             } else if let why = store.reviews.failure {
                 ReviewMessage(symbol: "exclamationmark.triangle", title: "Couldn't load the reviews", text: why, action: ("Try again", { store.reviews.refresh() }))

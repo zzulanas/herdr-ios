@@ -115,8 +115,8 @@ struct ReviewCompare: View {
                     .frame(maxWidth: .infinity)
             } else if old.error != nil || new.error != nil {
                 // One of them is missing: a slider would pass off the other as the whole story.
-                half("Before", old)
-                half("After", new)
+                half("Before", before, old)
+                half("After", after, new)
             } else {
                 PicturePlaceholder(retry: retry)
             }
@@ -128,15 +128,19 @@ struct ReviewCompare: View {
 
     private func retry() { old.error = nil; new.error = nil; attempt += 1 }
 
-    @ViewBuilder private func half(_ label: String, _ picture: ReviewStore.Picture) -> some View {
+    @ViewBuilder private func half(_ label: String, _ name: String, _ picture: ReviewStore.Picture) -> some View {
         if let image = picture.image {
-            Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
-                .overlay(alignment: .topLeading) { CompareTag(text: label) }
-                .clipShape(.rect(cornerRadius: HM.rowRadius))
-                .frame(maxWidth: .infinity, maxHeight: tallest)
-                .accessibilityElement(children: .ignore)
-                .accessibilityAddTraits(.isImage)
-                .accessibilityLabel("\(label) picture\(caption.map { ", \($0)" } ?? "")")
+            Button { open(.init(pages: [.init(name: name, title: label, alt: nil, caption: caption)])) } label: {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+                    .overlay(alignment: .topLeading) { CompareTag(text: label) }
+                    .clipShape(.rect(cornerRadius: HM.rowRadius))
+                    .frame(maxWidth: .infinity, maxHeight: tallest)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(label) picture\(caption.map { ", \($0)" } ?? "")")
+            .accessibilityAddTraits(.isImage)
+            .accessibilityHint("Opens full screen")
         } else {
             PicturePlaceholder(error: picture.error, label: label, retry: retry)
         }
@@ -248,7 +252,7 @@ private struct CompareSlider: View {
 
 struct ReviewGallery: View {
     struct Page: Hashable { var name: String, title: String?, alt: String?, caption: String? }
-    struct Start: Identifiable { var id = UUID(); var pages: [Page]; var page = 0 }
+    struct Start { var pages: [Page]; var page = 0 }
 
     let place: ReviewLoader.Place, pages: [Page]
     @Environment(\.dismiss) private var dismiss
@@ -304,14 +308,17 @@ private struct GalleryPage: View {
     @Environment(AppStore.self) private var store
     let place: ReviewLoader.Place, page: ReviewGallery.Page
     @State private var image: UIImage?
+    /// Shown when the picture itself can't be.
+    @State private var preview: UIImage?
     @State private var error: ReviewLoadError?
     @State private var attempt = 0
 
     var body: some View {
         ZStack {
             Color.black
-            if let image {
-                ZoomableImage(image: image, label: [page.title, page.alt ?? page.caption].compactMap { $0 }.joined(separator: ", "))
+            if let shown = image ?? preview {
+                ZoomableImage(image: shown, label: [page.title, page.alt ?? page.caption].compactMap { $0 }.joined(separator: ", "))
+                    .overlay(alignment: .top) { if image == nil, let error { previewNote(error) } }
             } else {
                 PicturePlaceholder(error: error, retry: { error = nil; attempt += 1 }).padding(24)
             }
@@ -322,9 +329,18 @@ private struct GalleryPage: View {
                 image = try await store.reviews.picture(page.name, at: place, size: .full, priority: .tapped)
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
+                preview = await store.reviews.preview(page.name, at: place)
                 self.error = error as? ReviewLoadError ?? .failed(error.localizedDescription)
             }
         }
+    }
+
+    /// Below the bar with Close, which the page reaches under.
+    private func previewNote(_ error: ReviewLoadError) -> some View {
+        ReviewNote(symbol: "photo.badge.exclamationmark", text: "Only a small preview", detail: error.picture(on: store.machineTitle),
+                   retry: error.isWorthRetrying ? { self.error = nil; attempt += 1 } : nil)
+            .padding(.horizontal, 16)
+            .padding(.top, 120)
     }
 }
 

@@ -248,6 +248,7 @@ final class AppStore {
         if before.coreID != core || before.movedFrom != nil {
             let left = Push.shared.leftBehind(by: before, now: core, machines: machines)
             machines[i].answered(by: core)
+            reviews.forget(core: before.lastCore)
             if let left {
                 Push.shared.forget(core: left)
                 toast("A different herdr-core answered", body: "If \(m.label.isEmpty ? m.host : m.label) was a different machine before, that one keeps sending notifications until you turn them off there.",
@@ -294,6 +295,7 @@ final class AppStore {
         }
         machines.removeAll { $0.id == id }
         pending.forget(machine: id)
+        reviews.forget(core: m.lastCore)
         connectionLog.forget(machine: id)
         saveLog()
         KeyStore.setPassword(nil, for: id)

@@ -50,6 +50,7 @@ struct RootView: View {
         // connection that came back by itself. With edits in it, it stays.
         .onChange(of: store.taps) { if !formEdited { editingMachine = false } }
         .onChange(of: store.phase) { _, p in if p == .connected, !formEdited { editingMachine = false } }
+        .modifier(ReviewPresenting())
         .overlay(alignment: .top) { ToastOverlay() }
         .sensoryFeedback(trigger: alertingCount) { old, new in new > old ? .warning : nil }
         .tint(HC.accent)
