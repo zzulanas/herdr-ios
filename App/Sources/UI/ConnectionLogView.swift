@@ -1,14 +1,13 @@
 import SwiftUI
 import HerdrKit
 
-/// The recent connection attempts, in full.
+/// The recent connection attempts, in full. Not selectable: only Copy masks addresses.
 struct ConnectionLogView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
         Text(store.connectionLog.text(header: Self.header, masked: false))
             .font(HF.mono(11.5)).foregroundStyle(HC.muted)
-            .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("connection-log")
     }

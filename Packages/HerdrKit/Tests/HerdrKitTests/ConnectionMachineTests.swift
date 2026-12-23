@@ -147,7 +147,34 @@ private struct Rig {
         r.send(.retry(Rig.tailnet))
         #expect(r.dials.count == 2)
         let kinds = ConnectFailure.allCases.filter { !$0.retryable }
-        #expect(Set(kinds) == [.badPort, .loginRefused, .hostKeyChanged, .noKey, .coreMissing, .coreOutdated])
+        #expect(Set(kinds) == [.badPort, .hungUpAtLogin, .loginRefused, .hostKeyChanged, .noKey, .coreMissing, .coreOutdated])
+    }
+
+    /// Servers with a low MaxAuthTries hang up on a bad password instead of refusing it.
+    @Test func hangingUpAtTheLoginStopsAfterThree() {
+        func drop(_ r: inout Rig) { r.send(.dialFailed(r.m.generation, retryable: true, atLogin: true)) }
+        var r = Rig.dialing()
+        drop(&r); r.run(1); drop(&r); r.run(2)
+        #expect(r.m.state == .dialing)
+        drop(&r)
+        #expect(r.m.state == .needsUser && r.dials.count == 3)
+        r.send(.network(Rig.cell)); r.send(.background); r.send(.foreground); r.run(600)
+        #expect(r.dials.count == 3)
+        r.send(.retry(Rig.known)); drop(&r)
+        #expect(r.m.retrying)                   // asked for: counted afresh
+        // In a row only: other failures and changes of network don't add up to a refusal.
+        r.run(1); r.fail(); r.run(2); drop(&r); r.run(4); drop(&r)
+        #expect(r.m.retrying)
+        r = Rig.dialing()
+        for i in 0..<5 {
+            r.send(.dialAnswered(r.m.generation)); r.run(3)
+            r.send(.network(i % 2 == 0 ? Rig.cell : Rig.wifi)); drop(&r)
+        }
+        #expect(r.m.state == .dialing)
+        // Leaving and returning doesn't buy three more tries.
+        r = Rig.dialing()
+        drop(&r); r.run(1); drop(&r); r.send(.background); r.run(5); r.send(.foreground); drop(&r)
+        #expect(r.m.state == .needsUser)
     }
 
     // MARK: Network changes
@@ -214,6 +241,58 @@ private struct Rig {
         // The network moved under it, so once connected it's checked.
         r = Rig.dialing(); r.run(0.5); r.send(.network(Rig.cell)); r.succeed(); r.run(0.3)
         #expect(r.probes.count == 1)
+    }
+
+    /// The review's sequence: a 6 s login on a network that keeps changing connects on the first dial.
+    @Test(arguments: [5.0, 3.0]) func aSlowLoginOutlastsNetworkChanges(every: TimeInterval) {
+        var r = Rig.dialing()
+        var isCell = false, next = every
+        for t in 1...6 {
+            r.run(1)
+            if t == 1 { r.send(.dialAnswered(r.m.generation)) }
+            if Double(t) >= next, t < 6 { isCell.toggle(); r.send(.network(isCell ? Rig.cell : Rig.wifi)); next += every }
+        }
+        r.succeed()
+        #expect(r.m.state == .connected && r.dials.count == 1)
+        r.run(0.3)
+        #expect(r.probes.count == 1)            // it moved: make sure
+        r.send(.probeFinished(r.m.generation, probe: r.probes[0].id, alive: true))
+        #expect(r.m.state == .connected && r.dials.count == 1 && r.closes == 0)
+    }
+
+    @Test func anAnsweredDialWhoseNetworkDiedIsReplacedAtOnce() {
+        var r = Rig.dialing()
+        r.fail(); r.run(20, failing: true); r.run(15)       // deep into the backoff
+        r.send(.dialAnswered(r.m.generation)); r.run(3)
+        r.send(.network(Rig.cell)); r.run(5)
+        let n = r.dials.count
+        r.fail()
+        #expect(r.dials.count == n + 1 && r.last == .networkChange && r.dials.last?.at == r.now)
+        // Never faster than every 2 s, also when it dies at once.
+        r.send(.dialAnswered(r.m.generation)); r.run(0.5); r.send(.network(Rig.wifi)); r.fail()
+        #expect(r.dials.count == n + 1)
+        r.run(1.5)
+        #expect(r.dials.count == n + 2)
+        // Up, but dead: the probe finds out.
+        r.send(.dialAnswered(r.m.generation)); r.run(1); r.send(.network(Rig.cell)); r.succeed(); r.run(0.3)
+        r.send(.probeFinished(r.m.generation, probe: r.probes.last!.id, alive: false))
+        #expect(r.m.retrying)
+    }
+
+    @Test func changesBetweenTheSameNetworksDontExtendTheLimit() {
+        var r = Rig.dialing()
+        r.fail()
+        for i in 0..<60 { r.run(3.1, failing: true); r.send(.network(i % 2 == 0 ? Rig.cell : Rig.wifi)); if r.m.state == .dialing { r.fail() } }
+        r.run(20, failing: true)
+        #expect(r.m.state == .paused(.gaveUp))
+        // Paused, a change is worth one try, and a new network a fresh start.
+        var n = r.dials.count
+        r.send(.network(Rig.cell)); r.fail(); r.run(60, failing: true)
+        #expect(r.dials.count == n + 1 && r.m.state == .paused(.gaveUp))
+        n = r.dials.count
+        r.send(.network(NetworkState(wifi: true, signature: "other wifi"))); r.fail()
+        #expect(r.m.retrying); r.run(60, failing: true)
+        #expect(r.dials.count > n + 3)
     }
 
     @Test func noNetworkStopsDiallingButChecksNowAndThen() {
@@ -388,5 +467,20 @@ private struct Rig {
             waits.append(until - r.now); r.run(until - r.now)
         }
         #expect(waits.map { $0.rounded() } == [1, 2, 4, 8])
+    }
+
+    @Test(arguments: [1.0, 12.0, 29.0]) func aBoxThatKeepsDroppingUsIsLeftAlone(lasting: TimeInterval) {
+        var r = Rig.dialing()
+        for _ in 0..<400 where r.m.state != .paused(.gaveUp) {
+            if r.m.state == .dialing { r.succeed(); r.run(lasting); r.send(.linkLost(r.m.generation)) } else { r.run(1) }
+        }
+        #expect(r.m.state == .paused(.gaveUp) && r.now - 100 < 240)
+    }
+
+    @Test func aLinkThatLastedGetsAFreshLimit() {
+        var r = Rig.dialing()
+        r.fail(); r.run(150, failing: true); r.run(15)
+        r.succeed(); r.run(31); r.send(.linkLost(r.m.generation)); r.fail(); r.run(100, failing: true)
+        #expect(r.m.retrying)
     }
 }

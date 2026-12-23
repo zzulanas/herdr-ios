@@ -32,6 +32,9 @@ import Testing
         #expect(say(.tooSlow, retrying: true) == "my-box answered, but the connection is too slow. Still trying.")
         #expect(say(.tooSlow) == "my-box answered, but the connection is too slow.")
         #expect(say(.unknownHost) == "Couldn't look up box.example.com. Check your network, the spelling, and Tailscale if it's a Tailscale name.")
+        #expect(say(.droppedAtLogin, retrying: true) == "my-box hung up during the login.")
+        #expect(say(.droppedAtLogin) == "my-box hung up during the login. It may be refusing the key or password for dev.")
+        #expect(say(.hungUpAtLogin) == "my-box keeps hanging up during the login, so Herdr stopped trying. It may be refusing the key or password for dev. Check them, then tap Retry.")
         #expect(say(.other) == "Couldn't reach my-box.")
     }
 
@@ -87,6 +90,25 @@ import Testing
         let copy = log.text(header: "", masked: true), full = log.text(header: "", masked: false)
         for h in hosts { #expect(!copy.contains(h), "\(h)"); #expect(full.contains(h)) }
         for part in ["tail1234", "my-box", "example", "113", "db8"] { #expect(!copy.contains(part), "\(part)") }
+    }
+
+    @Test func copyHidesAnUnusualPort() {
+        var log = ConnectionLog()
+        for p in [22, 2222] { _ = log.begin(.user, host: "box.example.com", port: p, network: nil) }
+        let copy = log.text(header: "", masked: true)
+        #expect(copy.contains("host name:22") && copy.contains("host name, other port") && !copy.contains("2222"))
+        #expect(log.text(header: "", masked: false).contains("box.example.com:2222"))
+    }
+
+    @Test func aRemovedMachineTakesItsEntriesAlong() {
+        var log = ConnectionLog()
+        let a = UUID(), b = UUID()
+        _ = log.begin(.user, host: "old.example.com", port: 22, network: nil, machine: a)
+        _ = log.begin(.user, host: "new.example.com", port: 22, network: nil, machine: a)     // its address was edited
+        _ = log.begin(.user, host: "new.example.com", port: 22, network: nil, machine: b)
+        #expect(!log.text(header: "", masked: false).contains(a.uuidString))
+        log.forget(machine: a)
+        #expect(log.entries.map(\.machine) == [b])
     }
 
     @Test func keepsTheLastFifty() throws {

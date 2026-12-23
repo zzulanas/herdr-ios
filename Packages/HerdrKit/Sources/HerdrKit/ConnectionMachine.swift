@@ -81,7 +81,8 @@ public struct ConnectionMachine: Sendable {
         /// The other end showed it's there (its host key arrived).
         case dialAnswered(Int)
         case dialSucceeded(Int)
-        case dialFailed(Int, retryable: Bool)
+        /// `atLogin`: it hung up between its host key and the login.
+        case dialFailed(Int, retryable: Bool, atLogin: Bool = false)
         /// A call got no answer, or typed keys brought nothing back.
         case callTimedOut(Int)
         case linkLost(Int)
@@ -114,6 +115,10 @@ public struct ConnectionMachine: Sendable {
     /// A link that dies sooner counts as another failure, or a box that accepts
     /// and drops us would be dialled in a tight loop.
     static let stableAfter: TimeInterval = 10
+    /// Only a link that lasted this long gives the next failures a fresh `giveUpAfter`.
+    static let forgivenAfter: TimeInterval = 30
+    /// Some servers hang up on a bad login instead of refusing it, and ban whoever keeps trying.
+    static let maxLoginDrops = 3
 
     // MARK: State
 
@@ -130,6 +135,11 @@ public struct ConnectionMachine: Sendable {
     private var lastDial = -TimeInterval.infinity
     private var connectedAt: TimeInterval = 0
     private var answered = false
+    /// The network changed under a dial that had answered.
+    private var movedWhileDialing = false
+    private var loginDrops = 0
+    /// Networks tried since the last fresh start: going back to one of them is nothing new.
+    private var tried: Set<String> = []
     private var probe = 0
     private var probeAgain = false
     private var redialTrigger = Trigger.networkChange
@@ -156,6 +166,7 @@ public struct ConnectionMachine: Sendable {
             // Saving a machine and then connecting to it is one wish, not two dials.
             if state == .dialing, t.id == target?.id, now - lastDial < Self.minRedialGap { return [] }
             target = t
+            loginDrops = 0
             startOver()
             return dial(trigger, now)
 
@@ -166,6 +177,7 @@ public struct ConnectionMachine: Sendable {
                 if state == .dialing, now - lastDial < Self.minRedialGap { return [] }
             }
             target = t
+            loginDrops = 0
             startOver()
             return dial(.user, now)
 
@@ -197,16 +209,23 @@ public struct ConnectionMachine: Sendable {
             guard g == generation, state == .dialing else { return [] }
             state = .connected
             connectedAt = now
-            failingSince = nil
+            loginDrops = 0
             target?.known = true
-            let moved = timers[.redial] != nil     // the network changed while dialling
+            let moved = movedWhileDialing || timers[.redial] != nil
             return cancel(.retry, .redial, .tunnel) + (moved ? start(.debounce, Self.debounce) : [])
 
-        case .dialFailed(let g, let retryable):
+        case .dialFailed(let g, let retryable, let atLogin):
             guard g == generation, state == .dialing else { return [] }
-            guard retryable else { return drop(to: .needsUser) }
+            // If the network moved meanwhile, that explains it.
+            loginDrops = atLogin && !movedWhileDialing ? loginDrops + 1 : 0
+            guard retryable, loginDrops < Self.maxLoginDrops else { return drop(to: .needsUser) }
             guard target?.known == true else { return drop(to: .paused(.neverConnected)) }
             guard foreground else { return drop(to: .waiting(until: nil), keep: .grace) }
+            if movedWhileDialing, network?.satisfied != false, !givenUp(now) {
+                attempt = 0
+                let wait = max(0, Self.minRedialGap - (now - lastDial))
+                return drop(to: .waiting(until: now + wait)) + redial(.networkChange, now)
+            }
             return waitToRetry(now)
 
         case .callTimedOut(let g):
@@ -269,7 +288,10 @@ public struct ConnectionMachine: Sendable {
                 if state == .offline || state == .paused(.gaveUp) { return [] }
                 return goOffline()
             }
-            startOver()
+            // It's getting somewhere, and a slow login may outlast many changes. Check it once it's up.
+            if state == .dialing, answered { movedWhileDialing = true; return [] }
+            attempt = 0
+            if rose || state == .offline || !tried.contains(network?.signature ?? "") { failingSince = nil }
             return redial(rose ? .tunnelAppeared : .networkChange, now)
         case .idle, .needsUser, .suspended, .paused(.neverConnected):
             return []
@@ -328,14 +350,16 @@ public struct ConnectionMachine: Sendable {
 
     // MARK: Steps
 
-    private mutating func startOver() { attempt = 0; failingSince = nil }
+    private mutating func startOver() { attempt = 0; failingSince = nil; tried = [] }
 
     private mutating func dial(_ trigger: Trigger, _ now: TimeInterval) -> [Effect] {
         generation += 1
         state = .dialing
         lastDial = now
         answered = false
+        movedWhileDialing = false
         if failingSince == nil { failingSince = now }
+        if let network { tried.insert(network.signature) }
         return cancel(.retry, .redial, .debounce) + [.dial(generation, trigger)] + watchTunnel()
     }
 
@@ -347,8 +371,10 @@ public struct ConnectionMachine: Sendable {
         return (timers[.redial] == nil ? start(.redial, gap) : []) + watchTunnel()
     }
 
+    private func givenUp(_ now: TimeInterval) -> Bool { now - (failingSince ?? now) >= Self.giveUpAfter }
+
     private mutating func waitToRetry(_ now: TimeInterval) -> [Effect] {
-        if now - (failingSince ?? now) >= Self.giveUpAfter { return drop(to: .paused(.gaveUp), keep: .redial) + watchTunnel() }
+        if givenUp(now) { return drop(to: .paused(.gaveUp), keep: .redial) + watchTunnel() }
         if network?.satisfied == false { return goOffline() }
         let delay = Self.backoff[min(attempt, Self.backoff.count - 1)] * (1 + Self.jitter * (2 * random() - 1))
         attempt += 1
@@ -357,8 +383,8 @@ public struct ConnectionMachine: Sendable {
 
     private mutating func lost(_ trigger: Trigger, _ now: TimeInterval) -> [Effect] {
         guard foreground else { return drop(to: .waiting(until: nil)) }
-        failingSince = now
-        guard now - connectedAt >= Self.stableAfter else { return waitToRetry(now) }
+        if now - connectedAt >= Self.forgivenAfter { failingSince = now; tried = [] }
+        guard !givenUp(now), now - connectedAt >= Self.stableAfter else { return waitToRetry(now) }
         attempt = 0
         return network?.satisfied == false ? goOffline() : dial(trigger, now)
     }

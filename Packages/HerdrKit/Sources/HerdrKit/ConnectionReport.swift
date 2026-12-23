@@ -38,6 +38,10 @@ public enum ConnectFailure: String, Codable, Error, Sendable, CaseIterable {
     case noRoute
     /// TCP connected, but the SSH login ran out of time.
     case tooSlow
+    /// It hung up between its host key and the login.
+    case droppedAtLogin
+    /// ...again and again, so Herdr stopped.
+    case hungUpAtLogin
     case loginRefused, hostKeyChanged, noKey
     case coreMissing, coreOutdated
     /// SSH is up; herdr-core didn't reply.
@@ -49,7 +53,7 @@ public enum ConnectFailure: String, Codable, Error, Sendable, CaseIterable {
     /// Trying again by itself could work.
     public var retryable: Bool {
         switch self {
-        case .badPort, .loginRefused, .hostKeyChanged, .noKey, .coreMissing, .coreOutdated: false
+        case .badPort, .hungUpAtLogin, .loginRefused, .hostKeyChanged, .noKey, .coreMissing, .coreOutdated: false
         default: true
         }
     }
@@ -99,6 +103,10 @@ public struct FailureMessage: Sendable {
         case .refused: return "\(name) is up but refused SSH on port \(port)."
         case .tooSlow: return "\(name) answered, but the connection is too slow." + (retrying ? " Still trying." : "")
         case .noAnswer: return "\(host) didn't answer."
+        case .droppedAtLogin:
+            return "\(name) hung up during the login." + (retrying ? "" : " It may be refusing the key or password for \(user).")
+        case .hungUpAtLogin:
+            return "\(name) keeps hanging up during the login, so Herdr stopped trying. It may be refusing the key or password for \(user). Check them, then tap Retry."
         case .loginRefused:
             return "\(name) didn't accept the login for \(user). Add this app's public key to ~/.ssh/authorized_keys, or use a password."
         case .coreMissing: return "herdr-core isn't installed on \(name). Install it in ~/.local/bin."
@@ -142,6 +150,8 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
         public var id: Int
         public var date: Date
         public var trigger: ConnectionMachine.Trigger
+        /// Whose attempt it was, to forget it with the machine. Never shown.
+        public var machine: UUID?
         public var host: String
         public var port: Int
         /// nil: iOS hadn't said yet.
@@ -173,10 +183,11 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
     public init() {}
 
     /// Starts an entry and returns its number.
-    public mutating func begin(_ trigger: ConnectionMachine.Trigger, host: String, port: Int, network: NetworkState?, at date: Date = Date()) -> Int {
+    public mutating func begin(_ trigger: ConnectionMachine.Trigger, host: String, port: Int, network: NetworkState?,
+                               machine: UUID? = nil, at date: Date = Date()) -> Int {
         // "user@host" typed as the host: the user name stays out.
         let host = host.split(separator: "@").last.map(String.init) ?? host
-        entries.append(Entry(id: next, date: date, trigger: trigger, host: host, port: port, network: network.map(Network.init)))
+        entries.append(Entry(id: next, date: date, trigger: trigger, machine: machine, host: host, port: port, network: network.map(Network.init)))
         if entries.count > Self.limit { entries.removeFirst(entries.count - Self.limit) }
         next += 1
         return next - 1
@@ -195,6 +206,9 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
     public mutating func end(_ outcome: Outcome, for id: Int, after: TimeInterval, retryIn: TimeInterval? = nil) {
         edit(id) { if $0.outcome == nil { $0.outcome = outcome; $0.took = after; $0.retryIn = retryIn } }
     }
+
+    /// A removed machine's addresses go with it.
+    public mutating func forget(machine: UUID) { entries.removeAll { $0.machine == machine } }
 
     private mutating func edit(_ id: Int, _ change: (inout Entry) -> Void) {
         if let i = entries.lastIndex(where: { $0.id == id }) { change(&entries[i]) }
@@ -228,7 +242,7 @@ extension ConnectionLog.Entry {
             let kind = !n.satisfied ? "no network" : n.wifi && n.cellular ? "Wi-Fi + cellular" : n.wifi ? "Wi-Fi" : n.cellular ? "cellular" : "other network"
             line += " | \(kind) | tunnel: \(n.tunnel ? "yes" : "no")" + (n.expensive ? " | expensive" : "")
         }
-        line += "\n  \(masked ? ConnectionLog.mask(host) : host):\(port)"
+        line += "\n  \(masked ? ConnectionLog.mask(host) + (port == 22 ? ":22" : ", other port") : "\(host):\(port)")"
         if !masked { line += " (\(AddressKind(host).rawValue))" }
         for s in steps { line += ", \(s.step.rawValue) \(Self.seconds(s.at))" }
         switch outcome {
@@ -273,6 +287,7 @@ extension ConnectFailure {
         case .noAnswer: "TCP got no answer"
         case .noRoute: "no route"
         case .tooSlow: "answered, SSH login timed out"
+        case .droppedAtLogin, .hungUpAtLogin: "hung up during login"
         case .loginRefused: "login refused"
         case .hostKeyChanged: "host key changed"
         case .noKey: "app key unavailable"

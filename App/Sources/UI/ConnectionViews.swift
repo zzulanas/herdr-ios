@@ -326,7 +326,6 @@ struct FailureView: View {
                 if !store.diagnostics.isEmpty {
                     Text(store.diagnostics)
                         .font(HF.mono(11.5)).foregroundStyle(HC.fg)
-                        .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if !store.connectionLog.entries.isEmpty { ConnectionLogView() }

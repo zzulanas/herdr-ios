@@ -215,6 +215,8 @@ final class AppStore {
         }
         machines.removeAll { $0.id == id }
         pending.forget(machine: id)
+        connectionLog.forget(machine: id)
+        saveLog()
         KeyStore.setPassword(nil, for: id)
         HostKeys.forget(host: m.host, port: m.port)
         for k in ["attention.", "view.", "home.", "reached."] { defaults.removeObject(forKey: k + id.uuidString) }
@@ -661,7 +663,7 @@ final class AppStore {
         if case .failed = phase, trigger != .user, trigger != .coldLaunch { quietDial = true } else { quietDial = false }
         // Synchronously, so no frame shows the idle/failure screen before the task runs.
         if !quietDial { phase = .connecting(hello != nil ? "Reconnecting to \(m.host)" : "Opening SSH to \(m.host)") }
-        attempt = (connectionLog.begin(trigger, host: m.host, port: m.port, network: network), Date())
+        attempt = (connectionLog.begin(trigger, host: m.host, port: m.port, network: network, machine: m.id), Date())
         loggedThisLaunch = true
         saveLog()
         connectTask = Task { [weak self] in await self?.runConnect(m, gen: gen) }
@@ -675,6 +677,7 @@ final class AppStore {
     }
 
     private func runConnect(_ m: MachineConfig, gen: Int) async {
+        guard gen == generation, !Task.isCancelled else { return }      // outdated before it began
         let auth: CitadelTransport.Auth
         do {
             if m.usePassword, let pw = KeyStore.password(for: m.id) { auth = .password(pw) } else { auth = .key(try KeyStore.signingKey()) }
@@ -746,16 +749,20 @@ final class AppStore {
     private func dialFailed(_ error: Error, gen: Int) {
         guard gen == generation else { return }
         var what = error is HostKeys.Mismatch ? ConnectFailure.hostKeyChanged : error is KeyStore.KeyError ? .noKey : ConnectFailure(error)
-        // Its host key arrived, so it was there.
-        if what == .other, let a = attempt, connectionLog.entries.last(where: { $0.id == a.id })?.steps.isEmpty == false { what = .dropped }
+        let steps = connectionLog.entries.last { $0.id == attempt?.id }?.steps.map(\.step) ?? []
+        if what == .other || what == .dropped, let last = steps.last { what = last == .key ? .droppedAtLogin : .dropped }
         let detail = (error as? LocalizedError)?.errorDescription ?? "\(error)"
         // On screen only: the log keeps to its own words.
-        if diagnostics.isEmpty, what == .other || what == .dropped { diagnostics = detail }
+        if diagnostics.isEmpty, [.other, .dropped, .droppedAtLogin].contains(what) { diagnostics = detail }
         hostKeyMismatch = what == .hostKeyChanged
         lastFailure = (what, detail, network)
         let ended = attempt
         attempt = nil
-        send(.dialFailed(gen, retryable: what.retryable))
+        send(.dialFailed(gen, retryable: what.retryable, atLogin: what == .droppedAtLogin))
+        if what == .droppedAtLogin, link.state == .needsUser {
+            lastFailure?.what = .hungUpAtLogin
+            showLinkState()
+        }
         if let ended {
             connectionLog.end(.failed(what), for: ended.id, after: Date().timeIntervalSince(ended.start),
                               retryIn: nextRetry.map { max(0, $0.timeIntervalSinceNow) })
