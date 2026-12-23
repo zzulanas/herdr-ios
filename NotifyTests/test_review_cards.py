@@ -142,7 +142,7 @@ class OnePushPerCard(Box):
         for name in ("log", "hc.log"):
             with open(os.path.join(self.box, name)) as f:
                 said[name] = f.read()
-        for what in ("gave up", "newer than", "review:" + ref(cards[0]), "OSError"):
+        for what in ("gave up", "newer than", "review:" + ref(cards[0]), "can't be opened"):
             self.assertIn(what, said["log"])
         for name, text in said.items():
             self.assertIsNone(re.search(r"fire|jane|doe\b|after|audit", text, re.I), name)
@@ -427,6 +427,40 @@ class OneWorkOnePush(Box):
         self.says("t1", "idle")
         self.arrives(("t1", DONE))
 
+    def test_a_given_up_card_holds_nothing_back_after_a_restart(self):
+        """Apple can't be reached for longer than all tries take, and the box is restarted."""
+        self.apple(**{"sandbox__" + PHONE: [[503, None]]})
+        self.start(retries="0.1,0.1,0.1,2")
+        self.connect(agent("t1", "idle"))
+        self.known()
+        self.says("t1", "working")
+        self.card("totals-a1")
+        self.says("t1", "idle")
+        self.known("totals-a1")     # given up; now "finished" has its own tries
+        self.until(lambda: self.requests()[-1]["payload"]["aps"]["alert"]["title"] == DONE, "a try for finished")
+        self.restart()
+        self.apple()
+        self.connect(*self.now.values())
+        self.start()
+        self.arrives(("t1", DONE))
+        self.heard("t1", "idle", 1)
+        time.sleep(0.5)
+        self.assertEqual(self.arrived(), [("t1", DONE)])
+
+    def test_a_folder_that_cannot_be_opened_is_not_tried_again(self):
+        self.start(retries="30")
+        self.connect(agent("t1", "idle"))
+        self.known()
+        self.says("t1", "working")
+        self.card("totals-a1", listed=False)
+        folder = self.file("totals-a1", "").rstrip("/")
+        os.rename(folder, folder + ".real")
+        with open(folder, "w"):
+            pass
+        self.list()
+        self.says("t1", "idle")
+        self.arrives(("t1", DONE))
+
     def test_needs_you_is_never_held_back(self):
         self.ready(agent("t1", "idle"))
         self.says("t1", "working")
@@ -573,7 +607,7 @@ class Reading(Box):
         with self.assertRaises(ValueError):
             self.m.read_card("wrong-id")
         os.symlink(self.file("half", ""), self.file("folder-link", "").rstrip("/"))
-        with self.assertRaises(OSError):
+        with self.assertRaisesRegex(ValueError, "can't be opened"):
             self.m.read_card("folder-link")
         self.assertIsNone(self.m.read_card("not-there"))
 

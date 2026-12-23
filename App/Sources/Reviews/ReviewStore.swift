@@ -33,6 +33,8 @@ final class ReviewStore {
     @ObservationIgnored private var open: Set<ReviewLoader.Place> = []
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var readAgain = false
+    /// Counts the reads of the index, and which of them the list is from.
+    @ObservationIgnored private var reads = 0, lastRead = 0
 
     init() {
         var folder = URL.cachesDirectory.appending(path: "reviews")
@@ -84,9 +86,13 @@ final class ReviewStore {
     /// False: it failed, though connected.
     func read() async -> Bool {
         guard let app, let core, app.phase == .connected else { return true }
+        reads += 1
+        let number = reads
         do {
             let doc = try await document(app)
-            guard self.core == core else { return true }
+            // A tap reads too: an answer that was overtaken by a newer one says nothing new.
+            guard self.core == core, number > lastRead else { return true }
+            lastRead = number
             let list: List
             do {
                 let index = try ReviewIndex(json: doc)

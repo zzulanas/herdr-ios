@@ -25,7 +25,7 @@ never falls behind. The Sender's two threads read screens and talk to Apple: one
 agents on other machines, which can be slow to answer, one for everything else. Cards
 reads the list of review cards.
 """
-import base64, collections, contextlib, glob, hashlib, json, os, re, stat, subprocess, sys, threading, time, unicodedata
+import base64, collections, contextlib, errno, glob, hashlib, json, os, re, stat, subprocess, sys, threading, time, unicodedata
 
 VERSION = "2.1.0"
 
@@ -621,8 +621,10 @@ def read_card(card):
     """A card that still waits for an answer; None if it was answered or deleted."""
     try:
         return open_card(card)
-    except OSError as e:
-        raise OSError(e.errno, e.strerror) from None  # without the path: it has the id in it
+    except OSError as e:  # said without the path: it has the id in it
+        if e.errno in (errno.ENOTDIR, errno.ELOOP, errno.EACCES, errno.EPERM):
+            raise ValueError(f"can't be opened: {e.strerror}") from None  # and won't be the next time
+        raise OSError(e.errno, e.strerror) from None
 
 
 def open_card(card):
@@ -951,13 +953,13 @@ class Cards:
     was published before `since` stays quiet.
 
     `at` is when a listed card was published, ms: what it says itself, but not later than when it
-    was first seen. 0 once it has stood in for a "finished", which it does for one piece of work.
+    was first seen. 0 once it has stood in for a "finished", which it does for one piece of work,
+    or its push was given up.
     """
     def __init__(self, sender, cfg, core):
         self.sender, self.cfg, self.core, self.lock = sender, cfg, core, sender.lock
         self.store = lambda: None
         self.heard, self.read = 0, 0  # changes to the list, and how many of them the last reading covers
-        self.lost = set()             # gave up on these pushes
         self.start_over()
 
     def start_over(self):
@@ -1032,8 +1034,8 @@ class Cards:
         self.store()
 
     def settle(self, card, lost):
-        if lost:
-            self.lost.add(card)
+        if lost and card in self.at:
+            self.at[card] = 0  # nobody was told, so it can't stand in for a "finished"; also after a restart
         if self.known is not None:
             self.known[card] = None
         self.store()
@@ -1063,7 +1065,7 @@ class Cards:
         if job.began is None:
             return []
         return [card for card, e in self.entries.items() if e.waiting and e.terminal == job.address
-                and card not in self.lost and self.at[card] >= max(job.began, self.since)]
+                and self.at[card] >= max(job.began, self.since)]
 
     def cover(self, job):
         """Whether such a card stands in for this "finished"."""

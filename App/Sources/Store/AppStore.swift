@@ -786,7 +786,7 @@ final class AppStore {
                 } else if case .unreadable(let why) = reviews.list {
                     giveUp("Couldn't open that review", "This version can't read the reviews on \(machineTitle): \(why)")
                 } else {
-                    giveUp("That review is gone", "It isn't on \(machineTitle) any more.")
+                    giveUp("That review is gone", "It isn't on \(machineTitle)'s list any more.")
                 }
             }
         case .wait:
