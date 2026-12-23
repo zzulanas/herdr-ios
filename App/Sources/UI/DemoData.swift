@@ -106,6 +106,13 @@ extension AppStore {
             ]),
             SpaceRef(id: hm, name: "", folder: "", tabs: []),
         ]
+        // HERDR_DEMO_TWINS=1: spaces that share a name, in another folder and in the same one.
+        if ProcessInfo.processInfo.environment["HERDR_DEMO_TWINS"] == "1" {
+            func twin(_ n: Int, _ folder: String, _ tab: String) -> SpaceRef {
+                SpaceRef(id: "sptwin\(n)", name: "webapp", folder: folder, tabs: [TabRef(id: "tbtwin\(n)", name: tab, panes: [])])
+            }
+            spaces += [twin(1, "/home/dev/archive/webapp", "Old charts"), twin(2, "/home/dev/clients/webapp", "Checkout"), twin(3, "/home/dev/clients/webapp", "Search")]
+        }
         hello = HelloInfo(coreID: "c0ffee42deadbeef", coreName: "my-box", version: "0.1.14", methods: [])
         home = "/home/dev"
         if machines.isEmpty { machines = [MachineConfig(label: "my-box", host: "my-box.local", user: "dev")] }

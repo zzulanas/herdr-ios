@@ -22,6 +22,27 @@ public enum Names {
         return folderName(firstTerminalCwd ?? s.folder, home: home)
     }
 
+    /// A space as a list shows it: its name, its folder (short) and its tabs' names.
+    public struct ListedSpace: Sendable {
+        public var id, name, folder: String
+        public var tabs: [String]
+        public init(id: String, name: String, folder: String, tabs: [String]) {
+            self.id = id; self.name = name; self.folder = folder; self.tabs = tabs
+        }
+    }
+
+    /// What to add to spaces that share both name and folder, by id: their tabs' names where
+    /// those differ, else their place among them ("1 of 2").
+    public static func toldApart(_ spaces: [ListedSpace]) -> [String: String] {
+        var out: [String: String] = [:]
+        for twins in Dictionary(grouping: spaces, by: { [$0.name, $0.folder] }).values where twins.count > 1 {
+            let tabs = twins.map { $0.tabs.joined(separator: ", ") }
+            let differ = Set(tabs).count == tabs.count && !tabs.contains("")
+            for (i, s) in twins.enumerated() { out[s.id] = differ ? tabs[i] : "\(i + 1) of \(twins.count)" }
+        }
+        return out
+    }
+
     public static func tabName(_ t: TabRef, index: Int) -> String {
         t.name.isEmpty ? "\(index + 1)" : t.name
     }

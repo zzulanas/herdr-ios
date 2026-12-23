@@ -332,6 +332,19 @@ extension AppStore {
         return ProgramGuess.key(statusApp: rec.statusApp, argv: rec.argv)
     }
 
+    /// What tells spaces with the same name and folder apart in a list, by space id.
+    func spacesToldApart() -> [String: String] {
+        let twins = Dictionary(grouping: spaces) { spaceName($0) }.values.filter { $0.count > 1 }.map { Set($0.map(\.id)) }
+        guard !twins.isEmpty else { return [:] }
+        return Names.toldApart(spaces.filter { s in twins.contains { $0.contains(s.id) } }.map { s in
+            let tabs = s.tabs.enumerated().map { i, t -> String in
+                guard t.name.isEmpty else { return t.name }
+                return t.panes.lazy.compactMap(\.terminal).first.map { displayName(of: $0) } ?? tabName(t, index: i)
+            }
+            return Names.ListedSpace(id: s.id, name: spaceName(s), folder: tildePath(s.folder), tabs: tabs)
+        })
+    }
+
     /// The machine a terminal runs on, to show.
     func machineName(of address: String) -> String { AgentAddress(address).machine ?? machineTitle }
 

@@ -129,7 +129,8 @@ struct NewAgentSheet: View {
     // MARK: Where
 
     private var whereSection: some View {
-        VStack(spacing: 0) {
+        let apart = store.spacesToldApart()
+        return VStack(spacing: 0) {
             ForEach(store.spaces) { s in
                 let name = store.spaceName(s)
                 Button { target = .space(s.id) } label: {
@@ -138,8 +139,9 @@ struct NewAgentSheet: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(name.isEmpty ? "~" : name).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg)
                             let path = store.tildePath(s.folder)
-                            if path != (name.isEmpty ? "~" : name) {
-                                Text(path).font(HF.ui(12.5)).foregroundStyle(HC.dim).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                            let more = [apart[s.id], path == (name.isEmpty ? "~" : name) || path.isEmpty ? nil : path].compactMap { $0 }
+                            if !more.isEmpty {
+                                Text(more.joined(separator: " · ")).font(HF.ui(12.5)).foregroundStyle(HC.dim).lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
                             }
                         }
                         Spacer()
