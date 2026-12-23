@@ -38,6 +38,9 @@ struct MachineForm: View {
     @Environment(\.dismiss) private var dismiss
     @State var machine: MachineConfig
     var isFirstRun = false
+    /// Tells the presenter that closing the form would lose something.
+    var edited: Binding<Bool> = .constant(false)
+    @State private var original: MachineConfig?
     @State private var password = ""
     @State private var portText = ""
     @State private var badPort = false
@@ -90,8 +93,14 @@ struct MachineForm: View {
             .disabled(machine.host.trimmingCharacters(in: .whitespaces).isEmpty || machine.user.isEmpty)
             .padding(.top, 22)
         }
-        .onAppear { portText = String(machine.port) }
+        .onAppear { portText = String(machine.port); original = machine }
         .onChange(of: portText) { badPort = false }
+        .onChange(of: hasEdits) { _, e in edited.wrappedValue = e }
+    }
+
+    private var hasEdits: Bool {
+        guard let original else { return false }
+        return machine != original || portText != String(original.port) || !password.isEmpty
     }
 
     @ViewBuilder private var keySection: some View {

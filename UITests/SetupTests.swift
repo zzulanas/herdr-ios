@@ -13,13 +13,14 @@ final class SetupTests: XCTestCase {
     private func shot(_ app: XCUIApplication, _ name: String) { saveShot(app, name, in: self) }
 
     /// Launches with this saved machine (`-machines <hex>` overrides the stored list for one launch).
-    private func launch(host: String?, port: Int = closedPort) -> XCUIApplication {
+    private func launch(host: String?, port: Int = closedPort, env: [String: String] = [:]) -> XCUIApplication {
         var json = "[]"
         if let host {
             json = #"[{"id":"00000000-0000-0000-0000-00000000D3A0","label":"my-box","host":"\#(host)","port":\#(port),"user":"dev","usePassword":false}]"#
         }
         let app = XCUIApplication()
         app.launchArguments += ["-machines", "<" + json.utf8.map { String(format: "%02x", $0) }.joined() + ">"] + themeArgs
+        for (k, v) in env { app.launchEnvironment[k] = v }
         app.launch()
         return app
     }
@@ -64,7 +65,66 @@ final class SetupTests: XCTestCase {
         XCTAssertFalse(install.isEnabled, "Install enabled without a key")
     }
 
+    /// The check fails on demo data (there's no box to ask): it must say so, not "Checking…" for good.
+    func testNotifierStatusCheckCanFailAndBeRepeated() {
+        let app = launchSettings()
+        let again = app.buttons["Check again"]
+        XCTAssertTrue(again.waitForExistence(timeout: 10), "no way to check again")
+        shot(app, "notifier-check-failed")
+        XCTAssertTrue(app.staticTexts["Couldn't check"].exists)
+        XCTAssertFalse(app.staticTexts["Checking…"].exists)
+        again.tap()
+        XCTAssertTrue(app.staticTexts["Couldn't check"].waitForExistence(timeout: 10), "the second check never ended")
+    }
+
     // MARK: Failed connections
+
+    /// Opens the machine form on the failure screen, then leaves the app and comes back.
+    private func leaveFormAndReturn(onReturn: String, typing edit: String? = nil) -> XCUIApplication {
+        let app = launch(host: "127.0.0.1", env: ["HERDR_DEBUG_ON_RETURN": onReturn])
+        XCTAssertTrue(app.buttons["Edit machine"].waitForExistence(timeout: 15), "no failure screen")
+        app.buttons["Edit machine"].tap()
+        XCTAssertTrue(field(app, "my-box").waitForExistence(timeout: 5), "no form")
+        if let edit { replace(field(app, "my-box"), with: edit) }
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        app.activate()
+        allowNotifications()
+        return app
+    }
+
+    /// Off to add the key on the box, and back: the reconnect works, and the form gets out of the way.
+    func testUntouchedFormClosesWhenTheConnectionComesBack() {
+        let app = leaveFormAndReturn(onReturn: "demo")
+        XCTAssertTrue(app.staticTexts["Working"].firstMatch.waitForExistence(timeout: 10), "no Home")
+        sleep(1)
+        shot(app, "form-closed-on-return")
+        XCTAssertFalse(app.buttons["Save and connect"].exists, "the form still covers Home")
+        XCTAssertTrue(app.buttons["New agent"].isHittable)
+    }
+
+    func testEditedFormSurvivesAConnection() {
+        let app = leaveFormAndReturn(onReturn: "demo", typing: "renamed-box")
+        sleep(2)
+        shot(app, "edited-form-kept-on-return")
+        XCTAssertTrue(app.buttons["Save and connect"].exists, "the form closed over an edit")
+        XCTAssertEqual(field(app, "my-box").value as? String, "renamed-box", "the edit is gone")
+    }
+
+    /// Tapping a push brings up its agent, or what stands in the way of it; not the form.
+    func testUntouchedFormClosesForAPush() {
+        let app = leaveFormAndReturn(onReturn: "t15")
+        sleep(2)
+        XCTAssertFalse(app.buttons["Save and connect"].exists, "the form is in the way")
+        XCTAssertTrue(app.buttons["Edit machine"].isHittable)
+    }
+
+    func testEditedFormSurvivesAPush() {
+        let app = leaveFormAndReturn(onReturn: "t15", typing: "renamed-box")
+        sleep(2)
+        XCTAssertEqual(field(app, "my-box").value as? String, "renamed-box", "the edit is gone")
+    }
+
 
     /// The bug: with a connection that fails at once, the sheet stayed up over the new failure.
     func testSaveAndConnectShowsTheNewFailure() {
@@ -127,7 +187,7 @@ final class SetupTests: XCTestCase {
         let app = launch(host: "my-box.invalid", port: 22)
         XCTAssertTrue(app.buttons["Edit machine"].waitForExistence(timeout: 30), "no failure screen")
         shot(app, "unknown-host")
-        XCTAssertTrue(text(app, containing: "Couldn't find my-box.invalid").exists)
+        XCTAssertTrue(text(app, containing: "Couldn't look up my-box.invalid").exists)
         XCTAssertFalse(text(app, containing: "SocketAddressError").exists, "raw error shown")
     }
 

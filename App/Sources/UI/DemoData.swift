@@ -20,6 +20,15 @@ extension AppStore {
 extension AppStore {
     static var isDemo: Bool { ProcessInfo.processInfo.environment["HERDR_DEMO"] == "1" }
 
+    /// HERDR_DEBUG_ON_RETURN, for UI tests of coming back to the app: "demo" makes the
+    /// reconnect succeed (with demo data); a terminal address stands in for tapping its push.
+    func debugReturned() -> Bool {
+        guard let what = ProcessInfo.processInfo.environment["HERDR_DEBUG_ON_RETURN"] else { return false }
+        if what == "demo" { loadDemo(); return true }
+        pendingOpen = what
+        return false
+    }
+
     func loadDemo() {
         let now = Date().timeIntervalSince1970 * 1000
         func rec(_ addr: String, title: String, cwd: String, space: String?, tab: String?, status: String?,

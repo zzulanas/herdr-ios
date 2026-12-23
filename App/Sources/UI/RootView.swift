@@ -5,6 +5,7 @@ struct RootView: View {
     @Environment(AppStore.self) private var store
     @AppStorage("appearance") private var appearance = "system"
     @State private var editingMachine = false
+    @State private var formEdited = false
 
     private enum Stage: Equatable { case onboarding, connecting, failed, main }
 
@@ -36,7 +37,7 @@ struct RootView: View {
         .animation(.smooth(duration: 0.3), value: stage)
         .sheet(isPresented: $editingMachine) {
             NavigationStack {
-                ScrollView { MachineForm(machine: store.activeMachine ?? MachineConfig()).padding(18) }
+                ScrollView { MachineForm(machine: store.activeMachine ?? MachineConfig(), edited: $formEdited).padding(18) }
                     .background(HC.canvas)
                     .navigationTitle("Machine")
                     .navigationBarTitleDisplayMode(.inline)
@@ -44,6 +45,11 @@ struct RootView: View {
             }
             .presentationDetents([.large])
         }
+        .onChange(of: editingMachine) { formEdited = false }
+        // The form would cover what the person came for: the agent a push opens, or a
+        // connection that came back by itself. With edits in it, it stays.
+        .onChange(of: store.pendingOpen) { _, a in if a != nil, !formEdited { editingMachine = false } }
+        .onChange(of: store.phase) { _, p in if p == .connected, !formEdited { editingMachine = false } }
         .overlay(alignment: .top) { ToastOverlay() }
         .sensoryFeedback(trigger: alertingCount) { old, new in new > old ? .warning : nil }
         .tint(HC.accent)

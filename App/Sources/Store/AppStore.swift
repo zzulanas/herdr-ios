@@ -113,9 +113,15 @@ final class AppStore {
     func scenePhaseChanged(_ phase: ScenePhase) {
         switch phase {
         case .active:
+            #if DEBUG
+            let returned = !sceneActive
+            #endif
             sceneActive = true
             backgroundTask?.cancel(); backgroundTask = nil
             markSeenVisible()
+            #if DEBUG
+            if returned, debugReturned() { return }
+            #endif
             guard wantConnected, let m = currentMachine() else { return }
             if client == nil || self.phase != .connected {
                 attempt = 0
