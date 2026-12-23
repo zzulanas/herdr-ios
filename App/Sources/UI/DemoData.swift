@@ -45,7 +45,10 @@ extension AppStore {
                 "status_ms": .number(now - agoMin * 60_000), "created_ms": .number(now - 3_600_000), "keep": true,
                 "pid": .number(Double(2_400_000 + (Int(addr.dropFirst()) ?? 0))),
             ]
-            if let status { o["status"] = .object(["state": .string(status), "app": app.map(JSONValue.string) ?? .null]) }
+            if let status {
+                o["status"] = .object(["state": .string(status), "app": app.map(JSONValue.string) ?? .null,
+                                       "msg": .string(status == "blocked" ? "approve Bash: \(DemoData.firstCommand.0)" : "")])
+            }
             if let parent { o["parent"] = .string(parent) }
             if let name { o["name"] = .string(name) }
             return TerminalRecord(raw: .object(o))
@@ -117,6 +120,30 @@ extension AppStore {
         }
     }
 
+    /// The blocked agent's screen. HERDR_DEBUG_DIALOG picks what it shows: "question" (options
+    /// with descriptions), "unreadable" (no dialog the app can parse), "changes" (a different
+    /// request replaces it just before the first tap is answered); default: approve a command.
+    func demoRead(_ address: String) -> String {
+        guard terminals[address]?.statusWord == "blocked" else { return "❯ \n" }
+        switch ProcessInfo.processInfo.environment["HERDR_DEBUG_DIALOG"] {
+        case "question": return DemoData.questionDialog
+        case "unreadable": return "Some screen the app can't read\n"
+        default: return DemoData.commandDialog(Self.demoChanged ? DemoData.secondCommand : DemoData.firstCommand)
+        }
+    }
+
+    private static var demoChanged = false
+    /// Called between a tap on the card and the check before sending, as if someone answered at the desk.
+    func demoBeforeAnswer() {
+        if ProcessInfo.processInfo.environment["HERDR_DEBUG_DIALOG"] == "changes" { Self.demoChanged = true }
+    }
+
+    /// Keys show up in the chat, so a test can see that one was sent (or wasn't).
+    func demoKeys(_ address: String, _ keys: [String]) {
+        ChatModel.demoPost(address, [.command("keys: \(keys.joined(separator: " "))")])
+        if terminals[address]?.statusWord == "blocked" { setDemoStatus(address, "working") }
+    }
+
     struct DemoError: LocalizedError { var errorDescription: String? { "Demo send failed" } }
 
     func setDemoStatus(_ address: String, _ word: String) {
@@ -129,12 +156,53 @@ extension AppStore {
 }
 
 enum DemoData {
+    static let firstCommand = ("npm run test -- --runInBand", "Run the test suite")
+    static let secondCommand = ("rm -rf build dist", "Delete the build output")
+
+    /// Claude Code's permission dialog, as `terminal.read` returns it.
+    static func commandDialog(_ command: (String, String)) -> String {
+        """
+        ⏺ I'll check the change before going on.
+
+        \(String(repeating: "─", count: 80))
+         Bash command
+
+           \(command.0)
+           \(command.1)
+
+         Do you want to proceed?
+         ❯ 1. Yes
+           2. Yes, and don't ask again for similar commands in /home/dev/projects/herdr-ios
+           3. No
+
+         Esc to cancel · Tab to amend
+        """
+    }
+
+    static let questionDialog = """
+        ⏺ One thing to settle first.
+
+        \(String(repeating: "─", count: 80))
+         ☐ Token store
+
+        Where should the app keep the OAuth refresh token?
+
+        ❯ 1. Keychain
+             Encrypted by the system and kept out of backups
+          2. App group file
+             Shared with extensions, needs its own encryption
+          3. Memory only
+             Sign in again after every launch
+
+        Enter to select · ↑/↓ to navigate · Esc to cancel
+        """
+
     /// A plausible first paint for the terminal screen (VT bytes).
     static func screen(for address: String, record: TerminalRecord?) -> [UInt8] {
         let cols = record?.cols ?? 133
         let e = "\u{1b}["
         let dim = "\(e)38;5;8m", reset = "\(e)0m", orange = "\(e)38;2;217;119;87m", bold = "\(e)1m"
-        let green = "\(e)32m", yellow = "\(e)33m", blue = "\(e)34m", cyan = "\(e)36m", red = "\(e)31m"
+        let green = "\(e)32m", yellow = "\(e)33m", blue = "\(e)34m", red = "\(e)31m"
         var s = "\(e)H\(e)2J"
         func line(_ t: String = "") { s += t + "\r\n" }
         func box(_ title: String, _ body: [String]) {
@@ -178,8 +246,7 @@ enum DemoData {
         line("     \(dim)14\(reset) \(green)+   const commit = useDebouncedCallback(onChange, 120);\(reset)")
         line()
         if record?.statusWord == "blocked" {
-            box("\(bold)Bash command\(reset)", ["", "  \(cyan)npm run test -- --runInBand\(reset)", "  Run the test suite", "",
-                                                "Do you want to proceed?", "\(cyan)❯ 1. Yes\(reset)", "  2. Yes, and don't ask again for npm run test commands", "  3. No, and tell Claude what to do differently \(dim)(esc)\(reset)"])
+            for l in commandDialog(firstCommand).components(separatedBy: "\n") { line(l) }
         } else {
             line("\(yellow)✶\(reset) \(yellow)Wiring the slider into chart queries…\(reset) \(dim)(42s · ↓ 1.9k tokens · esc to interrupt)\(reset)")
             line()

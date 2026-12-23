@@ -473,98 +473,169 @@ struct ChatMarkdown: View {
 
 // MARK: Blocked card
 
-/// The agent's own dialog (permission or question), read from its screen,
-/// as buttons. Sends the option's number key; never resends.
+/// The agent's own dialog (permission or question), read from its screen, as
+/// buttons. A tap re-reads the screen and sends the option's number key only if
+/// the same dialog is still up; it never resends.
+///
+/// This narrows the race but can't close it. The core holds a key until nobody
+/// has typed at the desk for about 3 s, then types it into whatever is showing,
+/// so an answer given at the desk in that window can leave our key for the next
+/// dialog. Only a "send if the screen still matches" call in the core would fix that.
 private struct BlockedCard: View {
     let address: String
     @Environment(AppStore.self) private var store
-    @State private var dialog: Dialog?
-    @State private var sent: String?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var dialog: AgentDialog?
+    /// The last read worked on this connection, so `dialog` is what's on screen.
+    @State private var current = false
+    @State private var tapped: Tap?
+    @State private var note: String?
 
-    struct Dialog: Equatable { var question: String; var options: [(key: String, label: String)]
-        static func == (a: Dialog, b: Dialog) -> Bool { a.question == b.question && a.options.map(\.label) == b.options.map(\.label) }
-    }
+    private struct Tap: Equatable { var dialog: AgentDialog; var key: String; var calling = true }
+    private struct WatchKey: Equatable { var address: String; var connected: Bool; var active: Bool }
 
     var body: some View {
+        let rec = store.terminals[address]
+        let waiting = AgentSend.isWaitingOnChoice(rec?.statusWord)
+        // The screen says it best; failing that, the agent's own words for the request.
+        let about = dialog.flatMap { $0.detail.isEmpty ? nil : $0.detail } ?? rec?.statusMessage ?? ""
         VStack(alignment: .leading, spacing: 10) {
-            Label(dialog?.question ?? "\(store.displayName(of: address)) needs you", systemImage: "hand.raised.fill")
+            Label(dialog.flatMap { $0.question.isEmpty ? nil : $0.question } ?? "\(store.displayName(of: address)) needs you",
+                  systemImage: "hand.raised.fill")
                 .font(HF.ui(14.5, .semibold))
                 .foregroundStyle(HC.fg)
-                .lineLimit(4)
-            if let dialog, !dialog.options.isEmpty {
-                ForEach(dialog.options, id: \.key) { o in
-                    Button { choose(o.key) } label: {
-                        HStack(spacing: 10) {
-                            Text(o.key).font(HF.mono(13, .semibold)).foregroundStyle(HC.dim).frame(width: 16)
-                            Text(o.label).font(HF.ui(14.5)).foregroundStyle(HC.fg).multilineTextAlignment(.leading)
-                            Spacer(minLength: 0)
-                            if sent == o.key { ProgressView().controlSize(.small) }
-                        }
-                        .padding(.horizontal, 12).frame(minHeight: 44)
-                        .contentShape(.rect(cornerRadius: 12))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dialog-question")
+            if let note {
+                Label(note, systemImage: "arrow.triangle.2.circlepath")
+                    .font(HF.ui(13)).foregroundStyle(HC.blocked)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dialog-note")
+            }
+            if !about.isEmpty, about != dialog?.question { detail(about) }
+            if let dialog {
+                fitting(maxHeight: 300) {
+                    VStack(spacing: 8) {
+                        ForEach(dialog.options, id: \.key) { option($0, in: dialog) }
                     }
-                    .buttonStyle(.plain)
-                    .background(HC.raised, in: .rect(cornerRadius: 12))
-                    .disabled(sent != nil)
                 }
             } else {
-                Text("Open Terminal to answer it, or send a reply below.")
+                Text(!waiting ? "It stopped with an error. Send it a message, or open Terminal."
+                     : current ? "Open Terminal to answer it." : "Reading the screen…")
                     .font(HF.ui(13)).foregroundStyle(HC.muted)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassEffect(.regular.tint(HC.blocked.opacity(0.12)), in: .rect(cornerRadius: 22))
-        .task(id: address) { await watch() }
+        // A new connection or a resume starts over: what was on screen before is not an offer any more.
+        .task(id: WatchKey(address: address, connected: store.phase == .connected, active: scenePhase == .active)) {
+            dialog = nil; current = false; note = nil
+            guard store.phase == .connected, scenePhase == .active else { return }
+            await watch()
+        }
+    }
+
+    /// As tall as its content up to `maxHeight`, then it scrolls.
+    private func fitting<C: View>(maxHeight: CGFloat, @ViewBuilder _ content: () -> C) -> some View {
+        ScrollView(.vertical) { content() }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: maxHeight)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func detail(_ s: String) -> some View {
+        fitting(maxHeight: 150) {
+            Text(s)
+                .font(HF.mono(12))
+                .foregroundStyle(HC.muted)
+                .textSelection(.enabled)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("dialog-detail")
+        }
+        .background(HC.background, in: .rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(HC.border, lineWidth: 1))
+    }
+
+    private func option(_ o: AgentDialog.Option, in shown: AgentDialog) -> some View {
+        Button { choose(o.key, in: shown) } label: {
+            HStack(spacing: 10) {
+                Text(o.key).font(HF.mono(13, .semibold)).foregroundStyle(HC.dim).frame(width: 16)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(o.label).font(HF.ui(14.5)).foregroundStyle(HC.fg)
+                    if !o.detail.isEmpty { Text(o.detail).font(HF.ui(12.5)).foregroundStyle(HC.muted) }
+                }
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                if tapped?.key == o.key, tapped?.dialog == shown { ProgressView().controlSize(.small) }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44)
+            .contentShape(.rect(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .background(HC.raised, in: .rect(cornerRadius: 12))
+        .disabled(tapped != nil || !current)
+        .accessibilityIdentifier("dialog-option-\(o.key)")
     }
 
     private func watch() async {
         while !Task.isCancelled {
-            if let text = try? await store.read(address, lines: 0) {
-                let d = Self.parse(text)
-                if d != dialog { dialog = d; sent = nil }
-            }
+            let text = try? await store.read(address, lines: 0)
+            if Task.isCancelled { return }
+            current = text != nil
+            if let text { show(AgentDialog(screen: text)) }
             try? await Task.sleep(for: .seconds(1.5))
         }
     }
 
-    private func choose(_ key: String) {
-        sent = key
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        Task {
-            do { try await store.keys(address, [key]) }
-            catch {
-                sent = nil
-                store.toast("Not sent", body: error.localizedDescription, level: "error")
-            }
-        }
+    private func show(_ d: AgentDialog?) {
+        guard d != dialog else { return }
+        dialog = d; note = nil
+        // The answer landed and the next question is up. While the call is still
+        // out, its key may be held in the core, so stay locked.
+        if let t = tapped, !t.calling, t.dialog != d { tapped = nil }
     }
 
-    /// The bottom-most run of "❯ 1. Yes" / "  2. No" lines, and the text above it.
-    static func parse(_ screen: String) -> Dialog? {
-        let lines = screen.components(separatedBy: "\n").map { l in
-            l.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "│┃|"))
-                .trimmingCharacters(in: .whitespaces)
-        }
-        let rx = /^(?:[❯›>]\s*)?(\d)[.)]\s+(.+)$/
-        var options: [(String, String)] = []
-        var firstOption = -1
-        for i in stride(from: lines.count - 1, through: 0, by: -1) {
-            if let m = lines[i].wholeMatch(of: rx) {
-                options.insert((String(m.1), String(m.2)), at: 0); firstOption = i
-            } else if !options.isEmpty, !lines[i].isEmpty {
-                break
+    private func choose(_ key: String, in shown: AgentDialog) {
+        guard tapped == nil, current else { return }
+        tapped = Tap(dialog: shown, key: key)
+        let request = store.terminals[address]?.statusMessage ?? ""
+        note = nil
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Task {
+            #if DEBUG
+            store.demoBeforeAnswer()
+            #endif
+            guard let screen = try? await store.read(address, lines: 0) else {
+                tapped = nil; current = false
+                note = "Couldn't check the screen, so nothing was sent."
+                return
+            }
+            switch AgentDialog.check(tapped: key, shown: shown, request: request, screen: screen, record: store.terminals[address]) {
+            case .changed(let now):
+                show(now)
+                tapped = nil
+                note = "The question changed, so nothing was sent."
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            case .send(let key):
+                var failure: Error?
+                do { try await store.keys(address, [key]) } catch { failure = error }
+                switch AgentSend.outcome(of: failure) {
+                case .sent: break
+                case .maybeSent:
+                    store.toast("May have been sent", body: "No answer from \(store.machineTitle). Check the terminal before answering again.", level: "error")
+                default:
+                    tapped = nil
+                    store.toast("Not sent", body: failure?.localizedDescription, level: "error")
+                    return
+                }
+                tapped?.calling = false
+                // The card goes away when the agent moves on. If it hasn't, unlock it rather than spin forever.
+                try? await Task.sleep(for: .seconds(5))
+                if tapped?.dialog == shown { tapped = nil }
             }
         }
-        guard !options.isEmpty, firstOption > 0 else { return nil }
-        var question: [String] = []
-        var i = firstOption - 1
-        while i >= 0, question.count < 3 {
-            let l = lines[i]
-            if l.isEmpty || l.allSatisfy({ "─━═-╭╮╰╯".contains($0) }) { if !question.isEmpty { break } } else { question.insert(l, at: 0) }
-            i -= 1
-        }
-        return Dialog(question: question.joined(separator: " "), options: options)
     }
 }
 
