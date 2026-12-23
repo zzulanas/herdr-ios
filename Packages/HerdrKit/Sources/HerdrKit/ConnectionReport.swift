@@ -65,7 +65,7 @@ public enum ConnectFailure: String, Codable, Error, Sendable, CaseIterable {
         case "not_installed": self = .coreMissing
         case "needs_update": self = .coreOutdated
         case "timeout": self = .coreSilent
-        case "lost", "closed", "parse_error": self = .dropped
+        case "lost", "closed", "not_connected", "parse_error": self = .dropped
         default: self = .other
         }
     }

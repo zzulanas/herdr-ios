@@ -44,9 +44,11 @@ enum HostKeys {
     /// Validator for Citadel: pins on first sight, fails on change.
     final class Validator: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
         let host: String, port: Int
-        init(host: String, port: Int) { self.host = host; self.port = port }
+        private let onKey: (@Sendable () -> Void)?
+        init(host: String, port: Int, onKey: (@Sendable () -> Void)? = nil) { self.host = host; self.port = port; self.onKey = onKey }
 
         func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
+            onKey?()
             let line = String(openSSHPublicKey: hostKey)
             if let known = HostKeys.pinned(host: host, port: port) {
                 if known == line {

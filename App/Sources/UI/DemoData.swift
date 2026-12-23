@@ -24,7 +24,7 @@ extension AppStore {
     /// reconnect succeed (with demo data); a terminal address stands in for tapping its push.
     func debugReturned() -> Bool {
         guard let what = ProcessInfo.processInfo.environment["HERDR_DEBUG_ON_RETURN"] else { return false }
-        if what == "demo" { loadDemo(); return true }
+        if what == "demo" { disconnect(); loadDemo(); return true }
         pendingOpen = what
         return false
     }

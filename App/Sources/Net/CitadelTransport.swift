@@ -3,6 +3,7 @@ import HerdrKit
 import Citadel
 import Crypto
 import NIOCore
+import NIOPosix
 import NIOSSH
 
 /// `ByteTransport` over an SSH exec channel (no PTY) running
@@ -16,6 +17,10 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
     let host: String, port: Int, user: String
     /// The SSH connection is up (logged in); herdr-core is about to start. Set before `start`.
     var onOpen: (@Sendable () -> Void)?
+    /// The machine showed its host key: something is there and speaks SSH. Set before `start`.
+    var onHostKey: (@Sendable () -> Void)?
+    /// Below Citadel's fixed 10 s for TCP and login together, so the two can be told apart.
+    static let tcpLimit = TimeAmount.seconds(8)
     private let auth: Auth
     private let lock = NSLock()
     private var client: SSHClient?
@@ -33,7 +38,7 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
                onClose: @escaping @Sendable (Error?) -> Void) async throws {
         // The form checks this too; a machine saved by an older version may still have a bad port.
         guard (1...65535).contains(port) else {
-            throw HerdrError(code: -1, kind: "unreachable", message: "Port \(port) isn't a valid port", hint: "use a number from 1 to 65535")
+            throw ConnectFailure.badPort
         }
         let method: SSHAuthenticationMethod = switch auth {
         case .key(let k): .ed25519(username: user, privateKey: k)
@@ -43,10 +48,10 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
         do {
             client = try await SSHClient.connect(
                 host: host, port: port, authenticationMethod: method,
-                hostKeyValidator: .custom(HostKeys.Validator(host: host, port: port)),
-                reconnect: .never, connectTimeout: .seconds(12))
+                hostKeyValidator: .custom(HostKeys.Validator(host: host, port: port, onKey: onHostKey)),
+                reconnect: .never, connectTimeout: Self.tcpLimit)
         } catch {
-            throw Self.friendly(error, host: host, port: port, user: user)
+            throw Self.reason(error)
         }
         let isClosed: Bool = lock.withLock {
             self.client = client; self.onClose = onClose; return closed
@@ -113,14 +118,22 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
         cb?(err)
     }
 
-    /// SSH failures in words a person can act on.
-    static func friendly(_ error: Error, host: String, port: Int, user: String) -> Error {
+    /// What the error proves about the connection, and no more.
+    static func reason(_ error: Error) -> Error {
         if error is HostKeys.Mismatch { return error }
-        if let e = error as? SSHClientError, case .allAuthenticationOptionsFailed = e {
-            return HerdrError(code: -1, kind: "auth", message: "\(host) didn't accept the login for \(user)",
-                              hint: "add this app's public key to ~/.ssh/authorized_keys, or use a password")
+        if let e = error as? SSHClientError, case .allAuthenticationOptionsFailed = e { return ConnectFailure.loginRefused }
+        // Two timers throw this. Citadel's login timer is only heard once TCP has connected.
+        if let e = error as? ChannelError, case .connectTimeout(let limit) = e {
+            return limit == tcpLimit ? ConnectFailure.noAnswer : ConnectFailure.tooSlow
         }
-        return HerdrError.ssh(String(describing: error), host: host, port: port)
+        if let e = error as? NIOConnectionError {
+            let codes = e.connectionErrors.compactMap { ($0.error as? IOError)?.errnoCode }
+            if codes.contains(ECONNREFUSED) { return ConnectFailure.refused }
+            if codes.contains(ETIMEDOUT) { return ConnectFailure.noAnswer }
+            if !codes.isEmpty { return ConnectFailure.noRoute }
+            if e.connectionErrors.isEmpty, e.dnsAError != nil || e.dnsAAAAError != nil { return ConnectFailure.unknownHost }
+        }
+        return HerdrError(code: -1, kind: "ssh", message: "SSH error", hint: String(describing: error))
     }
 }
 
