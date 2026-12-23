@@ -112,6 +112,7 @@ extension AppStore {
         if !Self.hasDemoMachines { activeMachineID = machines.first?.id }
         if Self.hasDemoMachines { addDemoMachines(rec) }
         phase = .connected
+        reviews.refresh()
     }
 
     // MARK: A second machine (HERDR_DEMO_MACHINES=1)

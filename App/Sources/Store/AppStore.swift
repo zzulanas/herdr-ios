@@ -124,8 +124,10 @@ final class AppStore {
     @ObservationIgnored private var restoringView = false
     @ObservationIgnored private var cachedPublicKey: String?
     private let defaults = UserDefaults.standard
+    let reviews = ReviewStore()
 
     init() {
+        reviews.app = self
         loadMachines()
         loadMachineState()
         connectionLog = defaults.data(forKey: "connectionLog").flatMap { try? JSONDecoder().decode(ConnectionLog.self, from: $0) } ?? ConnectionLog()
@@ -634,6 +636,7 @@ final class AppStore {
     /// connection; reconnect only when there isn't one.
     func refresh() async {
         guard phase == .connected, let c = client else { reconnect(); return }
+        reviews.refresh()
         let gen = generation
         // Terminals stay current through the event stream; the doc is the one worth re-reading.
         guard let d = try? await c.docGet(HerdrKit.Layout.docName), gen == generation else { return }
@@ -908,6 +911,7 @@ final class AppStore {
             endAttempt(.connected)
             send(.dialSucceeded(gen))
             Task { [weak self] in await self?.learnHome(gen: gen) }
+            reviews.refresh()
         } catch {
             guard gen == generation else { return }
             diagnostics = c.stderrText
@@ -1037,6 +1041,7 @@ final class AppStore {
                     self.wire(s, gen: gen)
                     self.absorb(records: s.snapshot, alerts: true)
                     self.refreshDoc()
+                    self.reviews.refresh()
                 } catch {
                     self.connectionLost(gen: gen)
                 }
@@ -1062,6 +1067,7 @@ final class AppStore {
         if u.pushed.missed || u.pushed.docs.contains(where: { $0.name == HerdrKit.Layout.docName && $0.machine == nil && $0.version != doc.version }) {
             refreshDoc()
         }
+        if u.pushed.missed || u.pushed.docs.contains(where: { $0.name == ReviewIndex.docName && $0.machine == nil }) { reviews.refresh() }
     }
 
     /// Replaces the terminal table (one observable write) and runs the seen
