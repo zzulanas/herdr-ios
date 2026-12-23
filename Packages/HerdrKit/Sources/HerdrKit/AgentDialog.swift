@@ -7,8 +7,8 @@ import Foundation
 /// approve, so `init?(screen:)` is strict: anything it isn't sure of is nil.
 /// `read(_:)` then falls back to the question and detail with no options, and
 /// the app points to the terminal instead of offering buttons.
-public struct AgentDialog: Equatable, Sendable {
-    public struct Option: Equatable, Sendable {
+public struct AgentDialog: Hashable, Sendable {
+    public struct Option: Hashable, Sendable {
         /// The key that picks it: its number.
         public var key: String
         public var label: String
@@ -17,12 +17,13 @@ public struct AgentDialog: Equatable, Sendable {
         public var detail: String
         /// Its number only moves the cursor there and waits for typed text, so it
         /// can't be answered with a key.
-        public var needsText: Bool { label.contains(#/^(Type something|Tell \w+ )/#) }
+        public var needsText: Bool { label.contains(#/^(Type something|Type here to|Tell Claude)\b/#) }
         public init(key: String, label: String, detail: String = "") {
             self.key = key; self.label = label; self.detail = detail
         }
     }
 
+    /// Empty when the dialog has no line that is surely its question.
     public var question: String
     /// What is being asked about, such as the command to approve. Keeps its line breaks.
     public var detail: String
@@ -85,7 +86,8 @@ extension AgentDialog {
     /// Everything has to be there: options numbered 1..n in one column, exactly
     /// one marked, only a key hint under them, and the whole block above. A
     /// numbered list in prose, a half-drawn screen, or a dialog whose top has
-    /// scrolled off is nil. So are checkbox lists, where a digit only toggles.
+    /// scrolled off is nil. So are checkbox lists, where a digit only toggles, and
+    /// anything shortened with "…": nobody can approve what they can't see.
     public init?(screen: String) {
         let lines = screen.components(separatedBy: "\n").map(Line.init)
         guard let marked = lines.lastIndex(where: { $0.option?.marked == true }),
@@ -137,7 +139,9 @@ extension AgentDialog {
                 footer.append(l)
             }
         }
-        guard options.count >= 2, let highlighted, Self.isFooter(footer) else { return nil }
+        guard options.count >= 2, let highlighted, Self.isFooter(footer),
+              !footer.contains(where: { $0.text.lowercased().contains("toggle") }),
+              !options.contains(where: { Self.isDoubtful($0.label) || Self.isDoubtful($0.detail) }) else { return nil }
 
         // The question is the paragraph next to the options; the rest is the detail.
         var above = lines[(top + 1)..<first]
@@ -147,7 +151,7 @@ extension AgentDialog {
         guard !question.isEmpty else { return nil }
         // Every dialog says what it's about. If this one doesn't, the rest is off the screen.
         let detail = Self.detail(above[..<start])
-        guard !detail.isEmpty else { return nil }
+        guard !detail.isEmpty, !Self.isShortened(detail) else { return nil }
         self.init(question: question, detail: detail, options: options, highlighted: highlighted)
     }
 
@@ -164,12 +168,56 @@ extension AgentDialog {
         guard let gap = lines.lastIndex(where: \.isBlank),
               isFooter(Array(lines[(gap + 1)...])),
               let marked = lines[..<gap].lastIndex(where: { $0.text.hasPrefix("❯") || $0.text.hasPrefix("›") }),
-              let top = top(of: lines, above: marked),
-              let end = lines[top..<marked].lastIndex(where: { $0.text.hasSuffix("?") }) else { return nil }
-        let start = lines[top..<end].lastIndex { $0.isBlank || $0.isRule }.map { $0 + 1 } ?? end
-        let detail = [detail(lines[(top + 1)..<start]), detail(lines[(end + 1)..<gap])].filter { !$0.isEmpty }
-        return AgentDialog(question: lines[start...end].map(\.text).joined(separator: " "),
-                           detail: detail.joined(separator: "\n\n"), options: [], highlighted: 0)
+              let top = top(of: lines, above: marked), top + 1 < gap else { return nil }
+        let q = questionLines(lines, in: (top + 1)..<gap)
+        let around = q.map { [lines[(top + 1)..<$0.lowerBound], lines[$0.upperBound..<gap]] } ?? [lines[(top + 1)..<gap]]
+        return AgentDialog(question: q.map { lines[$0].map(\.text).joined(separator: " ") } ?? "",
+                           detail: around.map(detail).filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                           options: [], highlighted: 0)
+    }
+
+    /// Where a text-only dialog says its question, in the two places seen to hold one and
+    /// never a command: its heading, or the paragraph under an "Ask …" heading. Else nil.
+    private static func questionLines(_ lines: [Line], in body: Range<Int>) -> Range<Int>? {
+        guard let heading = lines[body].firstIndex(where: { !$0.isBlank }) else { return nil }
+        func paragraph(from i: Int) -> Range<Int> {
+            i..<(lines[i..<body.upperBound].firstIndex { $0.isBlank || $0.isRule } ?? body.upperBound)
+        }
+        let first = paragraph(from: heading)
+        if first.count == 1, lines[heading].text.hasSuffix("?") { return first }
+        guard let ask = lines[body].firstIndex(where: { $0.text.contains(#/^Ask( ·|  )/#) }), !lines[body.lowerBound..<ask].contains(where: \.isRule),
+              let next = lines[(ask + 1)..<body.upperBound].firstIndex(where: { !$0.isBlank }) else { return nil }
+        // The options may follow with no blank line between.
+        let end = lines[paragraph(from: next)].firstIndex { $0.text.hasSuffix("?") }
+        return end.map { next..<($0 + 1) }
+    }
+
+    /// An option that is cut short, a checkbox, or has a preview drawn beside it.
+    private static func isDoubtful(_ s: String) -> Bool {
+        s.hasSuffix("…") || s.hasSuffix("...") || s.contains(#/^[☐☑☒◯◉○●]/#)
+            || s.unicodeScalars.contains { (0x2500...0x259F).contains($0.value) }
+    }
+
+    /// Part of the text was left out: "… +12 lines", "(ctrl+e to expand)", or a line ending in "…".
+    private static func isShortened(_ s: String) -> Bool {
+        s.contains(#/…\s*\+?\d|\+\d+ (more )?lines?\b|\bto expand\)|…\s*(\n|$)/#)
+    }
+
+    /// `s` with characters that are invisible, or that reorder the text around them, written
+    /// out as `\u{202E}`, so a command reads as it will run. Emoji presentation is left alone.
+    public static func visible(_ s: String) -> String {
+        guard s.unicodeScalars.contains(where: isHidden) else { return s }
+        return s.unicodeScalars.map { isHidden($0) ? "\\u{" + String($0.value, radix: 16, uppercase: true) + "}" : String($0) }.joined()
+    }
+
+    private static func isHidden(_ u: Unicode.Scalar) -> Bool {
+        if u.isASCII { return u.value < 0x20 && u != "\n" || u.value == 0x7F }
+        if u.value == 0xFE0E || u.value == 0xFE0F { return false }
+        if u.value == 0x2800 || u.properties.isDefaultIgnorableCodePoint { return true }
+        switch u.properties.generalCategory {
+        case .control, .format, .lineSeparator, .paragraphSeparator: return true
+        default: return false
+        }
     }
 
     private static func isFooter(_ lines: [Line]) -> Bool {
@@ -212,7 +260,7 @@ extension AgentDialog {
         var isRule: Bool { isSolidRule || isDashedRule }
 
         init(_ raw: String) {
-            var raw = raw.replacingOccurrences(of: "\u{a0}", with: " ")
+            var raw = visible(raw).replacingOccurrences(of: "\u{a0}", with: " ")
             // The gutter beside a wrapped command or question.
             if let bar = raw.firstIndex(where: { $0 != " " }), raw[bar] == "│" { raw.replaceSubrange(bar...bar, with: " ") }
             indent = raw.prefix { $0 == " " }.count

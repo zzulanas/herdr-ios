@@ -218,7 +218,7 @@ final class TerminalController: NSObject, TerminalViewDelegate {
                 // The client fails pending calls before its disconnect callback
                 // updates store.phase, so trust the error's kind too.
                 let kind = (error as? HerdrError)?.kind
-                if store.phase != .connected || kind == "lost" || kind == "closed" { self.phase = .lost }
+                if store.phase != .connected || kind == "lost" || kind == "closed" || kind == "not_connected" { self.phase = .lost }
                 else if (error as? HerdrError)?.kind == "unavailable" {
                     // Lost keep:true program: the core restarts it; reattach after `restarted` (SPEC §2).
                     self.phase = .restarting

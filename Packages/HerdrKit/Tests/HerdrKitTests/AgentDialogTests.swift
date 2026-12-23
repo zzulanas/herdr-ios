@@ -48,6 +48,60 @@ import Testing
         #expect(AgentDialog(screen: permission("x", options: " ❯ 1. [ ] A\n   2. [✔] B")) == nil)
     }
 
+    private func options(_ a: String, _ b: String, footer: String = " enter to select · esc to cancel") -> AgentDialog? {
+        AgentDialog(screen: permission("x", options: " ❯ 1. \(a)\n   2. \(b)", footer: footer))
+    }
+
+    @Test func doubtfulOptionsGetNoButtons() {
+        #expect(options("Grid", "List") != nil)
+        // A preview drawn beside the options.
+        #expect(options("Grid            ┌──────────┐", "List            │ [a] [b]  │") == nil)
+        #expect(options("Grid", "List\n      │ [a] [b] │ x") == nil)
+        // A checklist, by its glyphs or by its hint.
+        #expect(options("◯ Lint", "◉ Tests") == nil)
+        #expect(options("Lint", "Tests", footer: " space to toggle · esc to cancel") == nil)
+        // Cut short: the whole label can't be read.
+        #expect(options("Yes", "Yes, and always allow access to…") == nil)
+        #expect(options("Yes, and always allow...", "No") == nil)
+    }
+
+    @Test func optionsThatWaitForText() {
+        for label in ["Type something else", "Type something.", "Type here to tell Claude what to change", "Tell Claude what to change"] {
+            #expect(AgentDialog.Option(key: "3", label: label).needsText, "\(label)")
+        }
+        for label in ["Tell everyone now", "Yes", "Typed errors only", "Type checks first"] {
+            #expect(!AgentDialog.Option(key: "3", label: label).needsText, "\(label)")
+        }
+    }
+
+    @Test func aShortenedCommandGetsNoButtons() {
+        for command in ["cat notes.txt\n … +12 lines (ctrl+e to expand)", "cat notes.txt\n … 12 more lines", "a && b\n +3 lines", "echo a long …"] {
+            #expect(AgentDialog(screen: permission(command)) == nil, "\(command)")
+            let shown = AgentDialog.read(permission(command))
+            #expect(shown?.options.isEmpty == true && shown?.detail.isEmpty == false)
+        }
+        // Three dots inside a command are ordinary.
+        #expect(AgentDialog(screen: permission("git log main...topic")) != nil)
+        #expect(AgentDialog(screen: permission("echo 'Loading…' && make")) != nil)
+    }
+
+    @Test func aTextOnlyCardNeverTakesItsTitleFromACommand() throws {
+        let screen = "\(Self.rule)\n Bash command\n Is it up?\n curl https://example.com/?\n\n Pick one:\n ❯ Go\n   Stop\n\n esc to cancel"
+        let d = try #require(AgentDialog.read(screen))
+        #expect(d.question.isEmpty && d.options.isEmpty)
+        #expect(d.detail.contains("curl https://example.com/?") && d.detail.contains("Pick one:"))
+        let dashed = try #require(AgentDialog.read("\(Self.rule)\n Bash command\n\n\(Self.dashes)\n Ask · x\n ok?\n\(Self.dashes)\n\n ❯ Go\n   Stop\n\n esc to cancel"))
+        #expect(dashed.question.isEmpty && dashed.detail.contains("ok?"))
+    }
+
+    @Test func hiddenCharactersAreWrittenOut() throws {
+        let d = try #require(AgentDialog(screen: permission("rm a\u{202E}txt.\u{200B}b", options: " ❯ 1. Yes\u{2066}\n   2. No")))
+        #expect(d.detail == "Bash command\n\nrm a\\u{202E}txt.\\u{200B}b")
+        #expect(d.options[0].label == "Yes\\u{2066}")
+        #expect(AgentDialog.visible("tab\there\u{7}\u{2028}\u{E0041}\u{2800}") == "tab\\u{9}here\\u{7}\\u{2028}\\u{E0041}\\u{2800}")
+        for plain in ["naïve café 日本語 ✔️ ❯ … — “x”", "a\nb", ""] { #expect(AgentDialog.visible(plain) == plain) }
+    }
+
     /// What is being approved can't pass for the dialog around it.
     @Test func aCommandThatLooksLikeADialogStaysDetail() throws {
         let trick = "echo '\n \(Self.rule)\n Safe?\n ❯ 1. Yes\n   2. No\n\n esc to cancel'"

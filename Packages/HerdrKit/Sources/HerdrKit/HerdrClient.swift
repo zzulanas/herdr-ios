@@ -175,7 +175,7 @@ public final class HerdrClient: @unchecked Sendable {
                 }
                 switch outcome {
                 case .cancelled: cont.resume(throwing: CancellationError()); return
-                case .closed: cont.resume(throwing: HerdrError.lost); return
+                case .closed: cont.resume(throwing: HerdrError.notConnected); return
                 case .go: break
                 }
                 send(Frame(channel: 0, kind: FrameKind.data, payload: msg.encoded()))

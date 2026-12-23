@@ -49,6 +49,7 @@ import Testing
     @Test func everySendOutcome() {
         #expect(AgentSend.outcome(of: nil) == .sent)
         #expect(AgentSend.outcome(of: HerdrError(kind: "blocked", message: "t1 is blocked")) == .waitingOnChoice)
+        #expect(AgentSend.outcome(of: HerdrError.notConnected) == .notConnected)
         #expect(AgentSend.outcome(of: HerdrError(kind: "timeout", message: "timed out")) == .maybeSent)
         #expect(AgentSend.outcome(of: HerdrError.lost) == .maybeSent)
         #expect(AgentSend.outcome(of: HerdrError(kind: "closed", message: "Disconnected")) == .maybeSent)
@@ -57,6 +58,23 @@ import Testing
         #expect(AgentSend.outcome(of: HerdrError(kind: "finished", message: "t1 has finished", hint: "hc read t1"))
                 == .notSent("t1 has finished (hc read t1)"))
         #expect(AgentSend.outcome(of: HerdrError(message: "no kind")) == .notSent("no kind"))
+    }
+
+    /// A call on a client with no connection never reaches the core, so nothing "may have been sent".
+    @Test func aCallWithNoConnectionIsNotConnected() async {
+        final class Dead: ByteTransport, @unchecked Sendable {
+            func start(onBytes: @escaping @Sendable (Data) -> Void, onStderr: @escaping @Sendable (Data) -> Void,
+                       onClose: @escaping @Sendable (Error?) -> Void) async throws {}
+            func write(_ data: Data) async throws {}
+            func close() {}
+        }
+        for closed in [false, true] {
+            let c = HerdrClient(transport: Dead())
+            if closed { c.close() }
+            var failure: Error?
+            do { _ = try await c.call("terminal.send") } catch { failure = error }
+            #expect(AgentSend.outcome(of: failure) == .notConnected)
+        }
     }
 
     @Test func onlyAConfirmedSendClearsTheDraft() {

@@ -58,6 +58,7 @@ public enum AgentSend {
         guard let e = error as? HerdrError else { return .maybeSent }
         switch e.kind {
         case "blocked": return .waitingOnChoice
+        case "not_connected": return .notConnected
         // The request had gone out (or may have) when these happened. "unavailable" is
         // also what the core says when another machine's reply was lost or late.
         case "timeout", "lost", "closed", "unavailable": return .maybeSent

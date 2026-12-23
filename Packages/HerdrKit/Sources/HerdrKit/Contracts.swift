@@ -32,6 +32,8 @@ public struct HerdrError: Error, LocalizedError, Sendable, Equatable {
         self.code = code; self.kind = kind; self.message = message; self.hint = hint
     }
     public var errorDescription: String? { hint.map { "\(message) (\($0))" } ?? message }
+    /// There was no connection to send on: the core never saw the call.
+    public static let notConnected = HerdrError(code: -1, kind: "not_connected", message: "Not connected", hint: "reconnecting to the machine")
     public static let lost = HerdrError(code: -1, kind: "lost", message: "Lost the core")
 }
 
