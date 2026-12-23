@@ -1,0 +1,172 @@
+{
+ "index": {
+  "v": 1,
+  "cards": [
+   {
+    "id": "good-1",
+    "title": "Card good-1",
+    "kind": "report",
+    "terminal": "t1",
+    "created": 1798016400,
+    "state": "waiting"
+   },
+   {
+    "id": "good-2",
+    "title": "Card good-2",
+    "kind": "report",
+    "terminal": null,
+    "created": 1798016400,
+    "state": "answered",
+    "later": [
+     1
+    ]
+   },
+   "nonsense",
+   {},
+   {
+    "id": "bad-1",
+    "title": "",
+    "kind": "report",
+    "terminal": "t1",
+    "created": 1798016400,
+    "state": "waiting"
+   },
+   {
+    "id": "../bad-2",
+    "title": "Card ../bad-2",
+    "kind": "report",
+    "terminal": "t1",
+    "created": 1798016400,
+    "state": "waiting"
+   },
+   {
+    "id": "bad-3",
+    "title": "Card bad-3",
+    "kind": "report",
+    "terminal": "t1",
+    "created": 1798016400,
+    "state": "gone"
+   },
+   {
+    "id": "bad-4",
+    "title": "Card bad-4",
+    "kind": "report",
+    "terminal": "t1",
+    "created": "now",
+    "state": "waiting"
+   },
+   {
+    "id": "good-1",
+    "title": "Twice",
+    "kind": "report",
+    "terminal": "t1",
+    "created": 1798016400,
+    "state": "waiting"
+   },
+   {
+    "id": "bad-5",
+    "title": "Card bad-5",
+    "kind": "report",
+    "terminal": "t 1",
+    "created": 1798016400,
+    "state": "waiting"
+   },
+   {
+    "id": "bad-6",
+    "title": "Card bad-6",
+    "kind": "x",
+    "terminal": "t1",
+    "created": 1798016400,
+    "state": "waiting"
+   },
+   null,
+   {
+    "id": "good-3",
+    "title": "Card good-3",
+    "kind": "report",
+    "terminal": "t1",
+    "created": 1798016400,
+    "state": "waiting"
+   }
+  ],
+  "later": true
+ },
+ "reads_as": [
+  {
+   "id": "good-1",
+   "title": "Card good-1",
+   "kind": "report",
+   "terminal": "t1",
+   "created": 1798016400,
+   "state": "waiting"
+  },
+  {
+   "id": "good-2",
+   "title": "Card good-2",
+   "kind": "report",
+   "created": 1798016400,
+   "state": "answered"
+  },
+  {
+   "id": "good-3",
+   "title": "Card good-3",
+   "kind": "report",
+   "terminal": "t1",
+   "created": 1798016400,
+   "state": "waiting"
+  }
+ ],
+ "problems": [
+  "cards[2]: must be an object",
+  "cards[3].id: missing",
+  "cards[4].title: is empty",
+  "cards[5].id: not a card id",
+  "cards[6].state: must be waiting or answered",
+  "cards[7].created: must be a time in whole seconds since 1970",
+  "cards[8].id: listed twice",
+  "cards[9].terminal: not a terminal address",
+  "cards[10].kind: must be change, report or question",
+  "cards[11]: must be an object"
+ ],
+ "bad": [
+  {
+   "index": [],
+   "reason": "index: must be an object"
+  },
+  {
+   "index": "x",
+   "reason": "index: must be an object"
+  },
+  {
+   "index": {},
+   "reason": "v: missing"
+  },
+  {
+   "index": {
+    "v": 1
+   },
+   "reason": "cards: must be a list"
+  },
+  {
+   "index": {
+    "v": 1,
+    "cards": {}
+   },
+   "reason": "cards: must be a list"
+  },
+  {
+   "index": {
+    "v": 2,
+    "cards": []
+   },
+   "reason": "v: 2 is newer than this version can read (1)"
+  },
+  {
+   "index": {
+    "v": "1",
+    "cards": []
+   },
+   "reason": "v: must be 1"
+  }
+ ]
+}

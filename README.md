@@ -71,6 +71,28 @@ A "needs you" push shows the question, a few lines of what is being approved, an
 
 Changes made while the notifier or `hc events` restarts are pushed when it's back. Failed pushes are tried again for about five minutes, as long as the agent still needs you.
 
+## Review cards
+
+An agent can publish a card about finished work: a title, a few lines, before/after pictures, facts, and the one decision it needs. The app doesn't show cards yet; this is the format and the publisher.
+
+**For people:** copy [`Tools/herdr-review/herdr-review`](Tools/herdr-review/herdr-review) to a folder on the PATH of the machine your agents run on. It's one Python file (3.9+) with nothing to install. Then add something like this to your agents' instructions:
+
+> When you finish work worth looking at, publish a review card. Run `herdr-review --help` first.
+
+**For agents:** make a folder with a `card.json` and its images, then:
+
+```sh
+id=$(herdr-review publish ./card)        # checks it, publishes it, prints its id
+herdr-review wait "$id" --timeout 100    # prints {"verdict": "approve" | "comment", "text": …}
+```
+
+`herdr-review --help` has the whole format and an example. `list`, `show <id>` and `rm <id>` do the rest.
+
+- **Where cards are:** in `~/.local/share/herdr/reviews/<id>`, readable only by you. The core's `herdr-reviews` document lists the newest 100, so apps hear about a new card at once.
+- **What is refused:** anything but plain image files from the card's own folder, links that aren't https, and cards over the size limits. Invisible and text-reordering characters are written out, such as `\u{202E}`.
+- **How long they stay:** until answered, then 30 days. A card that isn't on the list any more goes 30 days after it was published.
+- **An approval is only a message.** Nothing is merged or deployed by it.
+
 ## Build and run
 
 Requirements:
@@ -110,6 +132,7 @@ herdrIOS.onExec((cmd, args, on) => ({ cmd, args }))
 Packages/HerdrKit     protocol and model (SwiftPM, platform-independent, unit-tested)
   HerdrClient         framing, JSON-RPC, terminal streams with credit, events
   Layout / Names      the herdr-app layout doc: parse and edit, keeping unknown fields
+  ReviewCard          review cards, their index and answers: reading and checking
   herdr-probe         macOS CLI that speaks the protocol over `ssh <host>`
 App/Sources
   Net                 Citadel SSH transport, Keychain key store, host-key pinning
@@ -118,12 +141,14 @@ App/Sources
   Chat                transcript reader and Chat view
   Mods                JavaScriptCore mod host and SwiftUI renderer
 NotifyTests/          tests for the notifier script
+Tools/herdr-review    publishes review cards from the machine agents run on (Python)
 scripts/              mod bundling and a headless mod test
 ```
 
 Tests:
 - **Protocol and model:** `cd Packages/HerdrKit && swift test`.
 - **Notifier:** `python3 -m unittest discover -s NotifyTests`. It runs the script against a fake `hc` and a fake `curl`, so nothing is sent.
+- **Review card publisher:** `python3 -m unittest discover Tools/herdr-review`. It shares its fixtures with the Swift tests: a card one refuses, the other must refuse for the same reason.
 - **UI:** run the `HerdrUITests` target against a real box in watch-only mode. Set `HERDR_DEBUG_KEY_PATH` and `HERDR_TEST_TERMINAL`.
 - **Demo data:** `HERDR_DEMO=1` launches with fake data, which is how these screenshots were made. `HERDR_DEMO_MACHINES=1` adds a second machine.
 

@@ -1,0 +1,41 @@
+{
+  "v": 1,
+  "id": "20261223-0815-why-nightly-builds-are-slow-0f1e2d3c",
+  "kind": "report",
+  "title": "Why nightly builds are slow",
+  "summary": "Half of a nightly build is compiling code that didn't change.\nA build cache would cut it from 21 to about 7 minutes.",
+  "blocks": [
+    {
+      "type": "facts",
+      "items": [
+        [
+          "Now",
+          "21 min"
+        ],
+        [
+          "With a cache",
+          "about 7 min"
+        ],
+        [
+          "Builds measured",
+          "30"
+        ]
+      ]
+    },
+    {
+      "type": "image",
+      "src": "slowest-steps.png",
+      "alt": "Compile 11 min, UI tests 7 min, unit tests 2 min, upload 1 min",
+      "caption": "Average of 30 builds"
+    },
+    {
+      "type": "image",
+      "src": "pipeline.png",
+      "alt": "Fetch cache, then compile changes, then run tests in parallel",
+      "caption": "Proposed pipeline"
+    }
+  ],
+  "links": [],
+  "terminal": "t21",
+  "created": 1798013700
+}
