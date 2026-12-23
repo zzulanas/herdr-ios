@@ -120,20 +120,7 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
             return HerdrError(code: -1, kind: "auth", message: "\(host) didn't accept the login for \(user)",
                               hint: "add this app's public key to ~/.ssh/authorized_keys, or use a password")
         }
-        let text = String(describing: error)
-        if text.contains("UnknownHost") {
-            return HerdrError(code: -1, kind: "unreachable", message: "Couldn't find \(host)", hint: "check the spelling, and that Tailscale is connected if it's a Tailscale name")
-        }
-        if text.contains("connectTimeout") || text.contains("timeout") || text.contains("Timeout") {
-            return HerdrError(code: -1, kind: "unreachable", message: "Couldn't reach \(host)", hint: "is Tailscale connected?")
-        }
-        if text.contains("connectionRefused") || text.contains("Connection refused") {
-            return HerdrError(code: -1, kind: "unreachable", message: "\(host) refused the SSH connection", hint: "is sshd running on port \(port)?")
-        }
-        if text.contains("NIOConnectionError") || text.contains("unreachable") || text.contains("resolve") {
-            return HerdrError(code: -1, kind: "unreachable", message: "Couldn't reach \(host)", hint: "check the address and your network")
-        }
-        return HerdrError(code: -1, kind: "ssh", message: "SSH to \(host) failed", hint: text)
+        return HerdrError.ssh(String(describing: error), host: host, port: port)
     }
 }
 

@@ -253,7 +253,7 @@ struct FailureView: View {
                 Image(systemName: "bolt.horizontal.circle")
                     .font(.system(size: 44, weight: .light)).foregroundStyle(HC.blocked)
                     .padding(.top, 60)
-                Text(store.phase == .idle ? "Not connected to \(store.machineTitle)" : "Couldn't reach \(store.machineTitle)")
+                Text(store.phase == .idle ? "Not connected to \(store.machineTitle)" : "Couldn't connect to \(store.machineTitle)")
                     .font(HF.ui(20, .semibold)).foregroundStyle(HC.fg)
                     .multilineTextAlignment(.center)
                 if case .failed(let msg) = store.phase {
