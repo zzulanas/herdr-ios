@@ -7,13 +7,14 @@ final class BlockedCardTests: XCTestCase {
     private var app: XCUIApplication!
     override func setUp() { continueAfterFailure = false }
 
-    private func launch(dialog: String? = nil, draft: String? = nil, appearance: String = "dark", mode: String = "chat") {
+    private func launch(dialog: String? = nil, draft: String? = nil, appearance: String = "dark", mode: String? = "chat") {
         app = XCUIApplication()
         app.launchEnvironment["HERDR_DEMO"] = "1"
         app.launchEnvironment["HERDR_DEBUG_OPEN"] = "t15"
         if let dialog { app.launchEnvironment["HERDR_DEBUG_DIALOG"] = dialog }
         if let draft { app.launchEnvironment["HERDR_DEBUG_DRAFT"] = draft }
-        app.launchArguments += ["-appearance", appearance, "-agentViewMode", mode]
+        app.launchArguments += ["-appearance", appearance]
+        if let mode { app.launchArguments += ["-agentViewMode", mode] }
         app.launch()
     }
 
@@ -36,7 +37,9 @@ final class BlockedCardTests: XCTestCase {
         XCTAssertTrue(option(1).waitForExistence(timeout: 20), "no options")
         XCTAssertEqual(el("dialog-question").label, "Do you want to proceed?")
         XCTAssertTrue(el("dialog-detail").label.contains("npm run test -- --runInBand"), "command not shown: \(el("dialog-detail").label)")
-        XCTAssertTrue(option(3).exists && !option(4).exists)
+        XCTAssertTrue(option(2).label.contains("always allow access to /home/dev/projects/herdr-ios from this project"))
+        XCTAssertTrue(option(3).label.contains("switch to auto mode"))
+        XCTAssertTrue(option(4).exists && !option(5).exists)
         XCTAssertLessThan(el("dialog-detail").frame.maxY, option(1).frame.minY, "detail isn't above the buttons")
         shot("blocked-card-\(appearance)")
     }
@@ -49,7 +52,31 @@ final class BlockedCardTests: XCTestCase {
         XCTAssertEqual(el("dialog-question").label, "Where should the app keep the OAuth refresh token?")
         XCTAssertTrue(option(2).label.contains("App group file"))
         XCTAssertTrue(option(2).label.contains("needs its own encryption"))
+        // Its number only opens a text field, so it's a pointer to Terminal, not a button.
+        XCTAssertFalse(option(4).exists)
         shot("blocked-question-dark")
+    }
+
+    func testOpenTerminalFromTheCard() {
+        // No mode argument: it would override the choice the app saves.
+        launch(dialog: "question", mode: nil)
+        let chat = app.buttons["Chat"].firstMatch, open = app.buttons["Open Terminal"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 20))
+        if !open.waitForExistence(timeout: 3) { chat.tap() }
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        XCTAssertTrue(app.buttons["Reply"].waitForExistence(timeout: 5), "Terminal didn't open")
+        chat.tap()   // the choice is remembered; leave Chat for the other tests
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+    }
+
+    func testMultiSelectShowsTextButNoButtons() {
+        launch(dialog: "checklist")
+        XCTAssertTrue(app.buttons["Open Terminal"].waitForExistence(timeout: 20))
+        XCTAssertEqual(el("dialog-question").label, "Which checks should run before a release?")
+        XCTAssertTrue(el("dialog-detail").label.contains("Unit tests"))
+        XCTAssertFalse(option(1).exists)
+        shot("blocked-checklist-dark")
     }
 
     func testTapSendsTheKeyOnce() {
@@ -81,7 +108,7 @@ final class BlockedCardTests: XCTestCase {
 
     func testUnreadableDialogOffersNoButtons() {
         launch(dialog: "unreadable")
-        XCTAssertTrue(app.staticTexts["Open Terminal to answer it."].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["Open Terminal"].waitForExistence(timeout: 20))
         XCTAssertFalse(option(1).exists)
         XCTAssertEqual(el("dialog-detail").label, "approve Bash: npm run test -- --runInBand")
         shot("blocked-unreadable-dark")

@@ -121,12 +121,13 @@ extension AppStore {
     }
 
     /// The blocked agent's screen. HERDR_DEBUG_DIALOG picks what it shows: "question" (options
-    /// with descriptions), "unreadable" (no dialog the app can parse), "changes" (a different
+    /// with descriptions), "checklist" (several choices, so no buttons), "unreadable" (no dialog the app can parse), "changes" (a different
     /// request replaces it just before the first tap is answered); default: approve a command.
     func demoRead(_ address: String) -> String {
         guard terminals[address]?.statusWord == "blocked" else { return "❯ \n" }
         switch ProcessInfo.processInfo.environment["HERDR_DEBUG_DIALOG"] {
         case "question": return DemoData.questionDialog
+        case "checklist": return DemoData.checklistDialog
         case "unreadable": return "Some screen the app can't read\n"
         default: return DemoData.commandDialog(Self.demoChanged ? DemoData.secondCommand : DemoData.firstCommand)
         }
@@ -159,42 +160,62 @@ enum DemoData {
     static let firstCommand = ("npm run test -- --runInBand", "Run the test suite")
     static let secondCommand = ("rm -rf build dist", "Delete the build output")
 
-    /// Claude Code's permission dialog, as `terminal.read` returns it.
+    private static let rule = String(repeating: "─", count: 80), dashes = String(repeating: "╌", count: 80)
+
+    /// Claude Code's dialogs, as `terminal.read` returns them.
     static func commandDialog(_ command: (String, String)) -> String {
         """
-        ⏺ I'll check the change before going on.
+        ⏺ Bash(\(command.0))
+          ⎿  Waiting…
 
-        \(String(repeating: "─", count: 80))
+        \(rule)
          Bash command
+         \(command.1)
 
-           \(command.0)
-           \(command.1)
+        \(dashes)
+         \(command.0)
+        \(dashes)
 
          Do you want to proceed?
          ❯ 1. Yes
-           2. Yes, and don't ask again for similar commands in /home/dev/projects/herdr-ios
-           3. No
+           2. Yes, and always allow access to /home/dev/projects/herdr-ios from this
+              project
+           3. Yes, and switch to auto mode · auto mode handles these prompts for you
+           4. No
 
-         Esc to cancel · Tab to amend
+         tab to amend · esc to cancel
         """
     }
 
     static let questionDialog = """
-        ⏺ One thing to settle first.
+        \(rule)
+          Ask · Token store
 
-        \(String(repeating: "─", count: 80))
-         ☐ Token store
+          Where should the app keep the OAuth refresh token?
+          ❯ 1. Keychain
+               Encrypted by the system and kept out of backups
+            2. App group file
+               Shared with extensions, needs its own encryption
+            3. Memory only
+               Sign in again after every launch
+            4. Type something else
 
-        Where should the app keep the OAuth refresh token?
+          ↑/↓ to navigate · enter to select · esc to cancel
+        """
 
-        ❯ 1. Keychain
-             Encrypted by the system and kept out of backups
-          2. App group file
-             Shared with extensions, needs its own encryption
-          3. Memory only
-             Sign in again after every launch
+    static let checklistDialog = """
+        \(rule)
+          Ask · Checks
 
-        Enter to select · ↑/↓ to navigate · Esc to cancel
+          Which checks should run before a release?
+          ❯ 1. [ ] Lint
+                   Style and unused code
+            2. [✔] Unit tests
+                   Fast, no network
+            3. [ ] Type something else
+               Submit
+
+          ↑/↓ to navigate · space to toggle · esc to cancel
         """
 
     /// A plausible first paint for the terminal screen (VT bytes).

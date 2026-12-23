@@ -485,6 +485,7 @@ private struct BlockedCard: View {
     let address: String
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("agentViewMode") private var mode = "chat"
     @State private var dialog: AgentDialog?
     /// The last read worked on this connection, so `dialog` is what's on screen.
     @State private var current = false
@@ -497,10 +498,11 @@ private struct BlockedCard: View {
     var body: some View {
         let rec = store.terminals[address]
         let waiting = AgentSend.isWaitingOnChoice(rec?.statusWord)
-        // The screen says it best; failing that, the agent's own words for the request.
-        let about = dialog.flatMap { $0.detail.isEmpty ? nil : $0.detail } ?? rec?.statusMessage ?? ""
+        let asked = waiting ? dialog : nil
+        // The agent's own words only when the screen says nothing: they can lag behind it.
+        let about = asked?.detail ?? rec?.statusMessage ?? ""
         VStack(alignment: .leading, spacing: 10) {
-            Label(dialog.flatMap { $0.question.isEmpty ? nil : $0.question } ?? "\(store.displayName(of: address)) needs you",
+            Label(asked.flatMap { $0.question.isEmpty ? nil : $0.question } ?? "\(store.displayName(of: address)) needs you",
                   systemImage: "hand.raised.fill")
                 .font(HF.ui(14.5, .semibold))
                 .foregroundStyle(HC.fg)
@@ -512,17 +514,23 @@ private struct BlockedCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dialog-note")
             }
-            if !about.isEmpty, about != dialog?.question { detail(about) }
-            if let dialog {
+            if !about.isEmpty { detail(about) }
+            let choices = asked.map { $0.takingText ? [] : $0.options.filter { !$0.needsText } } ?? []
+            if let asked, !choices.isEmpty {
                 fitting(maxHeight: 300) {
                     VStack(spacing: 8) {
-                        ForEach(dialog.options, id: \.key) { option($0, in: dialog) }
+                        ForEach(choices, id: \.key) { option($0, in: asked) }
                     }
                 }
-            } else {
-                Text(!waiting ? "It stopped with an error. Send it a message, or open Terminal."
-                     : current ? "Open Terminal to answer it." : "Reading the screen…")
-                    .font(HF.ui(13)).foregroundStyle(HC.muted)
+            }
+            if !waiting {
+                terminalLink("It stopped with an error. Send it a message, or look in Terminal.")
+            } else if !current, asked == nil {
+                Text("Reading the screen…").font(HF.ui(13)).foregroundStyle(HC.muted)
+            } else if choices.isEmpty {
+                terminalLink(asked?.takingText == true ? "It's waiting for typed text." : "This one can't be answered here.")
+            } else if let other = asked?.options.first(where: \.needsText) {
+                terminalLink("To answer in words (“\(other.label)”), use Terminal.")
             }
         }
         .padding(14)
@@ -536,10 +544,22 @@ private struct BlockedCard: View {
         }
     }
 
+    private func terminalLink(_ why: String) -> some View {
+        HStack(spacing: 10) {
+            Text(why).font(HF.ui(13)).foregroundStyle(HC.muted).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("Open Terminal") { withAnimation(.smooth(duration: 0.25)) { mode = "terminal" } }
+                .font(HF.ui(13, .semibold)).foregroundStyle(HC.accent)
+                .buttonStyle(.plain).fixedSize()
+                .frame(minHeight: 32).contentShape(.rect)
+        }
+    }
+
     /// As tall as its content up to `maxHeight`, then it scrolls.
     private func fitting<C: View>(maxHeight: CGFloat, @ViewBuilder _ content: () -> C) -> some View {
         ScrollView(.vertical) { content() }
             .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicatorsFlash(onAppear: true)
             .frame(maxHeight: maxHeight)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -567,6 +587,7 @@ private struct BlockedCard: View {
                     if !o.detail.isEmpty { Text(o.detail).font(HF.ui(12.5)).foregroundStyle(HC.muted) }
                 }
                 .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)   // the whole label, always
                 Spacer(minLength: 0)
                 if tapped?.key == o.key, tapped?.dialog == shown { ProgressView().controlSize(.small) }
             }
@@ -584,7 +605,7 @@ private struct BlockedCard: View {
             let text = try? await store.read(address, lines: 0)
             if Task.isCancelled { return }
             current = text != nil
-            if let text { show(AgentDialog(screen: text)) }
+            if let text { show(AgentDialog.read(text)) }
             try? await Task.sleep(for: .seconds(1.5))
         }
     }
