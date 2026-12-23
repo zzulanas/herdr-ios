@@ -25,6 +25,7 @@ struct ReviewAnswerBar: View {
         content
             .frame(maxWidth: 700)
             .padding(.horizontal, 16)
+            .padding(.top, 8)
             .padding(.bottom, 6)
             // Bigger than this, the bar would cover the card.
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)

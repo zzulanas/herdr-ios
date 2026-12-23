@@ -19,28 +19,32 @@ struct ReviewScreen: View {
 
     var body: some View {
         let entry = store.reviews.entry(place), answered = store.reviews.isAnswered(place)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if let card {
-                    header(card, answered: answered)
-                    if let ask = card.ask { question(ask, answered: answered) }
-                    else if !answered, let whoHears { onlySaved(whoHears) }
-                    ForEach(Array(card.blocks.enumerated()), id: \.offset) { _, block in self.block(block) }
-                    if !card.links.isEmpty { links(card.links) }
-                } else {
-                    unavailable(entry)
+        // The bar is below the card, not over it: a tap on Approve also swapped a before/after picture
+        // under it, and was lost, and the bar's text can't be read over a white picture.
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if let card {
+                        header(card, answered: answered)
+                        if let ask = card.ask { question(ask, answered: answered) }
+                        else if !answered, let whoHears { onlySaved(whoHears) }
+                        ForEach(Array(card.blocks.enumerated()), id: \.offset) { _, block in self.block(block) }
+                        if !card.links.isEmpty { links(card.links) }
+                    } else {
+                        unavailable(entry)
+                    }
                 }
+                .frame(maxWidth: 700, alignment: .leading)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
             }
-            .frame(maxWidth: 700, alignment: .leading)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 24)
+            ReviewAnswerBar(place: place, card: card, gone: gone, agent: agent)
         }
         .background(HC.canvas)
         .navigationTitle((card?.kind ?? entry?.kind)?.title ?? "Review")
         .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) { ReviewAnswerBar(place: place, card: card, gone: gone, agent: agent) }
         .task(id: LoadKey(online: store.reviews.isOnline(place.core), listed: entry != nil, answered: entry?.state == .answered, attempt: attempt)) { await load() }
         .onAppear { store.reviews.opened(place) }
         .onDisappear {

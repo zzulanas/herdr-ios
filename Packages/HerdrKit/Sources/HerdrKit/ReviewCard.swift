@@ -210,7 +210,7 @@ public struct ReviewIndex: Equatable, Sendable {
 
 /// `answer.json`, saved in the card's folder.
 public struct ReviewAnswer: Equatable, Sendable {
-    public enum Verdict: String, Sendable { case approve, comment }
+    public enum Verdict: String, Codable, Sendable { case approve, comment }
 
     public let verdict: Verdict
     /// Empty if nothing was written. A comment always has text.

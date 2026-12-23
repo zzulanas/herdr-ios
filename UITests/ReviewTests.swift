@@ -262,8 +262,12 @@ final class ReviewTests: XCTestCase {
     func testApprove() {
         let app = launchToAnswer("")
         saveShot(app, "answer-buttons", in: self)
+        // A tap on the bar reached a picture that had scrolled under it, and was lost.
+        XCTAssertLessThanOrEqual(app.scrollViews.firstMatch.frame.maxY, app.buttons["Approve"].frame.minY, "the card runs under the bar")
+        let shown = value(compare(app))
         app.buttons["Approve"].tap()
         XCTAssertTrue(text(app, "The agent has been told").waitForExistence(timeout: 10))
+        XCTAssertEqual(value(compare(app)), shown, "the tap also swapped the picture")
         XCTAssertFalse(app.buttons["Approve"].exists)
         saveShot(app, "answer-approved", in: self)
         XCTAssertEqual(reached("saved").count, 1)
@@ -417,5 +421,38 @@ final class ReviewTests: XCTestCase {
         XCTAssertTrue(text(app, "This picture isn't on my-box any more").waitForExistence(timeout: 10))
         app.swipeUp(); sleep(1)
         saveShot(app, "large-review-missing", in: self)
+    }
+
+    /// What became of an answer is read on the phone only, so it has to fit at any text size.
+    private func expectLarge(_ answer: String, _ expected: String, _ shot: String, open: String = "review:change", comment: String? = nil,
+                             button: String? = nil, line: UInt = #line) {
+        try? FileManager.default.removeItem(at: log)
+        let app = launch("1", open: open, args: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"],
+                         env: ["HERDR_DEMO_ANSWER": answer, "HERDR_DEMO_ANSWER_LOG": log.path])
+        XCTAssertTrue(app.buttons["Approve"].waitForExistence(timeout: 10), "no Approve", line: line)
+        if let comment { write(comment, app); app.buttons["review-send"].tap() } else { app.buttons["Approve"].tap() }
+        let status = text(app, expected)
+        XCTAssertTrue(status.waitForExistence(timeout: 10), "\(expected) isn't shown", line: line)
+        sleep(1)
+        saveShot(app, "large-answer-\(shot)", in: self)
+        let window = app.windows.firstMatch.frame, bar = app.navigationBars.firstMatch.frame
+        XCTAssertGreaterThan(status.frame.minY, bar.maxY, "it runs off the top", line: line)
+        XCTAssertLessThan(status.frame.maxY, window.maxY, "it runs off the bottom", line: line)
+        if let button { XCTAssertTrue(app.buttons[button].isHittable, "\(button) can't be tapped", line: line) }
+        app.terminate()
+    }
+
+    func testLargeTextWhenTheAgentWasNotTold() {
+        expectLarge("", "the agent hasn't been told yet", "agent-gone", open: "review:question")
+        expectLarge("later", "it may be another agent", "another-agent", button: "Tell the agent")
+        expectLarge("no-status", "a message could answer one", "no-status")
+        expectLarge("dialog", "waiting on a choice", "dialog", button: "Tell the agent")
+    }
+
+    func testLargeTextWhenAnAnswerIsUnsure() {
+        expectLarge("elsewhere", "Another answer was there first", "elsewhere", comment: "Ship it, but only after the release notes are done.")
+        expectLarge("no-reply", "may or may not have been told", "no-reply")
+        expectLarge("save-no-reply", "This may not be saved", "save-no-reply", button: "Try again")
+        expectLarge("", "to read your comment", "commented", comment: "Wait for Monday")
     }
 }
