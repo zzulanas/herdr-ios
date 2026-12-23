@@ -14,6 +14,8 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
     }
 
     let host: String, port: Int, user: String
+    /// The SSH connection is up (logged in); herdr-core is about to start. Set before `start`.
+    var onOpen: (@Sendable () -> Void)?
     private let auth: Auth
     private let lock = NSLock()
     private var client: SSHClient?
@@ -50,6 +52,8 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
             self.client = client; self.onClose = onClose; return closed
         }
         if isClosed { try? await client.close(); throw HerdrError(code: -1, kind: "closed", message: "Disconnected") }
+
+        onOpen?()
 
         // The exec channel lives in this task; `start` returns once stdin is writable.
         try await withCheckedThrowingContinuation { (ready: CheckedContinuation<Void, Error>) in

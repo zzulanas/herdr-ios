@@ -200,6 +200,9 @@ struct ConnectingView: View {
                         stepMark(i)
                         Text(step).font(HF.ui(15)).foregroundStyle(i <= currentIndex ? HC.fg : HC.dim)
                     }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(step)
+                    .accessibilityValue(i < currentIndex ? "Done" : i == currentIndex ? "In progress" : "Not started")
                 }
                 if currentIndex < 0, case .connecting(let s) = store.phase {
                     HStack(spacing: 12) { Spinner(color: HC.working, size: 14); Text(s).font(HF.ui(15)).foregroundStyle(HC.fg) }

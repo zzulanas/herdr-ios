@@ -1,3 +1,4 @@
+import Network
 import XCTest
 
 /// First-time setup and connection failures. Never reaches a real machine:
@@ -128,6 +129,25 @@ final class SetupTests: XCTestCase {
         shot(app, "unknown-host")
         XCTAssertTrue(text(app, containing: "Couldn't find my-box.invalid").exists)
         XCTAssertFalse(text(app, containing: "SocketAddressError").exists, "raw error shown")
+    }
+
+    /// "Opening SSH" was ticked before SSH had opened.
+    func testOpeningSSHIsNotTickedEarly() throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        let ready = expectation(description: "listening")
+        var held: [NWConnection] = []
+        listener.newConnectionHandler = { held.append($0); $0.start(queue: .main) }
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+        listener.start(queue: .main)
+        wait(for: [ready], timeout: 5)
+        defer { listener.cancel(); held.forEach { $0.cancel() } }
+
+        let app = launch(host: "127.0.0.1", port: Int(listener.port!.rawValue))
+        XCTAssertTrue(app.staticTexts["Connecting to my-box"].waitForExistence(timeout: 10))
+        sleep(2)
+        shot(app, "connecting")
+        let step = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Opening SSH'")).firstMatch
+        XCTAssertEqual(step.value as? String, "In progress")
     }
 }
 

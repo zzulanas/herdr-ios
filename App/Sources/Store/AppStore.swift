@@ -499,11 +499,17 @@ final class AppStore {
             fail(error, gen: gen, retry: false); return
         }
         let transport = CitadelTransport(host: m.host, port: m.port, user: m.user, auth: auth)
+        transport.onOpen = { [weak self] in
+            Task { @MainActor in
+                // SSH is up. Late if the core has already answered: never step back.
+                guard let self, self.connectStep == 0 else { return }
+                _ = self.step("Starting herdr-core", 1, gen)
+            }
+        }
         let c = HerdrClient(transport: transport)
         c.onDisconnect = { [weak self] err in self?.connectionLost(err, gen: gen) }
         client = c
         do {
-            _ = step("Starting herdr-core", 1, gen)
             let info = try await c.connect()
             guard gen == generation else { c.close(); return }
             hello = info
