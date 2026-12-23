@@ -310,6 +310,10 @@ private final class Box: @unchecked Sendable {
         #expect(try shelf([]) == [0, 0, 0])
         #expect(try shelf(["waiting", "waiting", "waiting"]) == [3, 3, 0])
         #expect(try shelf(["waiting", "answered"]) == [1, 1, 1])
+        #expect(ReviewShelf(try index(["answered"])).onlyAnswered)
+        #expect(!ReviewShelf(try index(["answered", "waiting"])).onlyAnswered)
+        #expect(!ReviewShelf(try index([])).onlyAnswered)
+        #expect(!ReviewShelf(nil).onlyAnswered)
         #expect(try shelf(["answered", "waiting", "waiting", "waiting", "waiting"]) == [3, 4, 1])
         #expect(ReviewShelf(try index(["answered", "waiting", "waiting"])).rows.map(\.id) == ["c1", "c2"])
     }

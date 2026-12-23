@@ -4,7 +4,6 @@ import HerdrKit
 /// Home's "To review": the newest cards that wait for an answer. Nothing when there are none.
 struct ToReviewSection: View {
     @Environment(AppStore.self) private var store
-    @Environment(Navigator.self) private var nav
 
     var body: some View {
         if let core = store.reviews.core {
@@ -14,19 +13,7 @@ struct ToReviewSection: View {
                 if !shelf.rows.isEmpty {
                     SectionLabel(title: "To review", count: shelf.waiting, tint: HC.accent)
                     ReviewRows(entries: shelf.rows, core: core)
-                    if shelf.hasMore {
-                        Button { nav.open(.reviews) } label: {
-                            HStack(spacing: 6) {
-                                Text("All reviews").font(HF.ui(14.5, .medium)).foregroundStyle(HC.accent)
-                                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(HC.accent)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 6)
-                            .frame(minHeight: 44)
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                    }
+                    if shelf.hasMore { AllReviewsButton(tint: HC.accent) }
                 }
             case .unreadable(let why):
                 SectionLabel(title: "To review")
@@ -35,6 +22,34 @@ struct ToReviewSection: View {
                 EmptyView()
             }
         }
+    }
+}
+
+/// The way to answered cards when nothing waits: one quiet row at the end of Home's lists.
+struct PastReviewsRow: View {
+    @Environment(AppStore.self) private var store
+    var body: some View {
+        if ReviewShelf(store.reviews.index).onlyAnswered { AllReviewsButton(tint: HC.muted).padding(.top, 12) }
+    }
+}
+
+private struct AllReviewsButton: View {
+    @Environment(Navigator.self) private var nav
+    var tint: Color
+
+    var body: some View {
+        Button { nav.open(.reviews) } label: {
+            HStack(spacing: 6) {
+                Text("All reviews").font(HF.ui(14.5, .medium))
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                Spacer()
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
     }
 }
 

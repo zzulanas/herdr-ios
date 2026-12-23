@@ -6,7 +6,7 @@ import HerdrKit
 /// simulator build, through a stand-in for the machine. Nothing is bundled.
 ///
 /// HERDR_DEMO_REVIEWS picks what there is: "1" (three cards), "many" (six, one answered),
-/// "empty", "newer" (an index for a newer app), "slow", "offline", "unloaded" (offline, nothing
+/// "answered" (three, all answered), "empty", "newer" (an index for a newer app), "slow", "offline", "unloaded" (offline, nothing
 /// saved), or what's wrong with every card: "cut", "missing", "deleted", "unreadable". Unset: no index.
 enum DemoReviews {
     private static let mode = ProcessInfo.processInfo.environment["HERDR_DEMO_REVIEWS"] ?? ""
@@ -24,6 +24,7 @@ enum DemoReviews {
         case "many":
             return three + [Mock(folder: "change", terminal: "t18", minutesAgo: 50, copy: "-2"), Mock(folder: "report", terminal: "t18", minutesAgo: 55, copy: "-2"),
                             Mock(folder: "question", terminal: "t18", minutesAgo: 58, answered: true, copy: "-2")]
+        case "answered": return three.map { var m = $0; m.answered = true; return m }
         default: return three
         }
     }

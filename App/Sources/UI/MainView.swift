@@ -206,6 +206,7 @@ struct HomeView: View {
                             .buttonStyle(RowButtonStyle(selected: nav.selection == .terminal(t.address)))
                     }
                 }
+                PastReviewsRow()
                 ModCardsSection().id("mods")
                 Color.clear.frame(height: 90)
             }

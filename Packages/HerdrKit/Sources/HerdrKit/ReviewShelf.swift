@@ -7,6 +7,8 @@ public struct ReviewShelf: Equatable, Sendable {
     public let waiting: Int
     /// Some cards aren't among `rows`: more that wait, or answered ones.
     public let hasMore: Bool
+    /// Nothing waits, but there are answered cards to look back at.
+    public var onlyAnswered: Bool { rows.isEmpty && hasMore }
 
     public init(_ index: ReviewIndex?, limit: Int = 3) {
         let cards = index?.cards ?? []

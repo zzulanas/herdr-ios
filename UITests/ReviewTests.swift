@@ -49,6 +49,21 @@ final class ReviewTests: XCTestCase {
         let app = launch("empty")
         XCTAssertTrue(app.staticTexts["Needs you"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["To review"].exists)
+        app.swipeUp(); app.swipeUp()
+        XCTAssertFalse(app.buttons["All reviews"].exists)
+    }
+
+    func testAnsweredReviewsStayReachable() {
+        let app = launch("answered")
+        XCTAssertTrue(app.staticTexts["Needs you"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["To review"].exists)
+        let all = app.buttons["All reviews"]
+        for _ in 0..<4 where !(all.exists && all.isHittable) { app.swipeUp() }
+        XCTAssertTrue(all.waitForExistence(timeout: 5), "no way to the answered reviews")
+        saveShot(app, "reviews-home-answered", in: self)
+        all.tap()
+        XCTAssertTrue(app.staticTexts["Answered"].waitForExistence(timeout: 5))
+        XCTAssertTrue(button(app, "Checkout totals").exists)
     }
 
     // MARK: A card
