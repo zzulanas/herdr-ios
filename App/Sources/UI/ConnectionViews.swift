@@ -38,8 +38,12 @@ struct MachineForm: View {
     @Environment(\.dismiss) private var dismiss
     @State var machine: MachineConfig
     var isFirstRun = false
+    /// Tells the presenter that closing the form would lose something.
+    var edited: Binding<Bool> = .constant(false)
+    @State private var original: MachineConfig?
     @State private var password = ""
     @State private var portText = ""
+    @State private var badPort = false
     @State private var copied: String?
 
     var body: some View {
@@ -72,6 +76,12 @@ struct MachineForm: View {
 
             if !machine.usePassword { keySection }
 
+            if badPort {
+                Label("Port must be a number from 1 to 65535.", systemImage: "exclamationmark.triangle.fill")
+                    .font(HF.ui(14)).foregroundStyle(HC.blocked)
+                    .padding(.top, 18).padding(.horizontal, 6)
+            }
+
             Button(action: connect) {
                 Text(isFirstRun ? "Connect" : "Save and connect")
                     .font(HF.ui(16.5, .semibold))
@@ -83,7 +93,14 @@ struct MachineForm: View {
             .disabled(machine.host.trimmingCharacters(in: .whitespaces).isEmpty || machine.user.isEmpty)
             .padding(.top, 22)
         }
-        .onAppear { portText = String(machine.port) }
+        .onAppear { portText = String(machine.port); original = machine }
+        .onChange(of: portText) { badPort = false }
+        .onChange(of: hasEdits) { _, e in edited.wrappedValue = e }
+    }
+
+    private var hasEdits: Bool {
+        guard let original else { return false }
+        return machine != original || portText != String(original.port) || !password.isEmpty
     }
 
     @ViewBuilder private var keySection: some View {
@@ -137,11 +154,13 @@ struct MachineForm: View {
     }
 
     private func connect() {
+        let port = portText.trimmingCharacters(in: .whitespaces)
+        guard let number = port.isEmpty ? 22 : Int(port), (1...65535).contains(number) else { badPort = true; return }
         var m = machine
         m.host = m.host.trimmingCharacters(in: .whitespaces)
         m.user = m.user.trimmingCharacters(in: .whitespaces)
         if m.label.trimmingCharacters(in: .whitespaces).isEmpty { m.label = m.host }
-        m.port = Int(portText) ?? 22
+        m.port = number
         store.saveMachine(m, password: m.usePassword && !password.isEmpty ? password : nil)
         store.connect(to: m)
         dismiss()
@@ -190,6 +209,9 @@ struct ConnectingView: View {
                         stepMark(i)
                         Text(step).font(HF.ui(15)).foregroundStyle(i <= currentIndex ? HC.fg : HC.dim)
                     }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(step)
+                    .accessibilityValue(i < currentIndex ? "Done" : i == currentIndex ? "In progress" : "Not started")
                 }
                 if currentIndex < 0, case .connecting(let s) = store.phase {
                     HStack(spacing: 12) { Spinner(color: HC.working, size: 14); Text(s).font(HF.ui(15)).foregroundStyle(HC.fg) }
@@ -229,7 +251,9 @@ struct ConnectingView: View {
 
 struct FailureView: View {
     @Environment(AppStore.self) private var store
-    @State private var editing = false
+    /// Shows the machine form. RootView presents it: saving reconnects, which takes this
+    /// view off screen, and a sheet whose presenter is going away can stay up for good.
+    @Binding var editing: Bool
     @State private var confirmForget = false
 
     var body: some View {
@@ -238,7 +262,7 @@ struct FailureView: View {
                 Image(systemName: "bolt.horizontal.circle")
                     .font(.system(size: 44, weight: .light)).foregroundStyle(HC.blocked)
                     .padding(.top, 60)
-                Text(store.phase == .idle ? "Not connected to \(store.machineTitle)" : "Couldn't reach \(store.machineTitle)")
+                Text(store.phase == .idle ? "Not connected to \(store.machineTitle)" : "Couldn't connect to \(store.machineTitle)")
                     .font(HF.ui(20, .semibold)).foregroundStyle(HC.fg)
                     .multilineTextAlignment(.center)
                 if case .failed(let msg) = store.phase {
@@ -296,16 +320,6 @@ struct FailureView: View {
             .padding(.horizontal, 24)
             .frame(maxWidth: 560)
             .frame(maxWidth: .infinity)
-        }
-        .sheet(isPresented: $editing) {
-            NavigationStack {
-                ScrollView { MachineForm(machine: store.activeMachine ?? MachineConfig()).padding(18) }
-                    .background(HC.canvas)
-                    .navigationTitle("Machine")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark") { editing = false } } }
-            }
-            .presentationDetents([.large])
         }
     }
 }

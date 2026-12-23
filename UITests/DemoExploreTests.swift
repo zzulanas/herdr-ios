@@ -57,7 +57,26 @@ final class DemoExploreTests: XCTestCase {
         shot("10-settings-scrolled")
     }
 
-    func testTourLight() { prefix = "light-"; launch(args: ["-AppleInterfaceStyle", "Light"]); tour() }
+    /// Mean brightness of the screen, 0 (black) to 1 (white).
+    private func brightness() -> Double {
+        guard let cg = app.screenshot().image.cgImage,
+              let ctx = CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 32 * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return 0 }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 32, height: 32))
+        guard let px = ctx.data?.bindMemory(to: UInt8.self, capacity: 32 * 32 * 4) else { return 0 }
+        let rgb = (0..<32 * 32 * 4).filter { $0 % 4 != 3 }.map { Double(px[$0]) }
+        return rgb.reduce(0, +) / Double(rgb.count) / 255
+    }
+
+    func testTourLight() {
+        prefix = "light-"
+        launch(args: ["-appearance", "light"])   // the app's own Theme setting
+        XCTAssertGreaterThan(brightness(), 0.7, "Home isn't light")
+        tour()
+        XCTAssertGreaterThan(brightness(), 0.7, "Settings isn't light")
+    }
+
     func testTourLargeText() {
         prefix = "xl-"
         launch(args: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])

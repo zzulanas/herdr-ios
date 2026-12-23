@@ -113,9 +113,15 @@ final class AppStore {
     func scenePhaseChanged(_ phase: ScenePhase) {
         switch phase {
         case .active:
+            #if DEBUG
+            let returned = !sceneActive
+            #endif
             sceneActive = true
             backgroundTask?.cancel(); backgroundTask = nil
             markSeenVisible()
+            #if DEBUG
+            if returned, debugReturned() { return }
+            #endif
             guard wantConnected, let m = currentMachine() else { return }
             if client == nil || self.phase != .connected {
                 attempt = 0
@@ -281,10 +287,10 @@ final class AppStore {
         }
     }
 
-    /// Live terminals in no tab and with no parent.
+    /// Live terminals in no tab and with no parent. Agents aren't among them: they're listed by status.
     func otherTerminals() -> [TerminalRecord] {
         let inTabs = Set(spaces.lazy.flatMap(\.tabs).flatMap(\.panes).compactMap(\.terminal))
-        return terminals.values.filter { $0.isLive && $0.parent == nil && !inTabs.contains($0.address) }
+        return terminals.values.filter { $0.isLive && $0.statusWord == nil && $0.parent == nil && !inTabs.contains($0.address) }
             .sorted { Self.addressOrder($0.address, $1.address) }
     }
 
@@ -499,11 +505,17 @@ final class AppStore {
             fail(error, gen: gen, retry: false); return
         }
         let transport = CitadelTransport(host: m.host, port: m.port, user: m.user, auth: auth)
+        transport.onOpen = { [weak self] in
+            Task { @MainActor in
+                // SSH is up. Late if the core has already answered: never step back.
+                guard let self, self.connectStep == 0 else { return }
+                _ = self.step("Starting herdr-core", 1, gen)
+            }
+        }
         let c = HerdrClient(transport: transport)
         c.onDisconnect = { [weak self] err in self?.connectionLost(err, gen: gen) }
         client = c
         do {
-            _ = step("Starting herdr-core", 1, gen)
             let info = try await c.connect()
             guard gen == generation else { c.close(); return }
             hello = info
@@ -695,7 +707,7 @@ final class AppStore {
         case .blocked:
             toast("\(name) needs you", body: body, level: "blocked", address: address, duration: 12)
             Sounds.play("request")
-            // RootView plays the warning haptic when the blocked count rises.
+            // RootView plays the warning haptic when its alertingCount rises.
         case .done:
             toast("\(name) finished", body: body, level: "done", address: address, duration: nil)
             Sounds.play("done")

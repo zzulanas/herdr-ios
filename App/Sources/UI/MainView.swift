@@ -167,10 +167,10 @@ struct HomeView: View {
                     EmptyHome()
                 }
                 ForEach(model.sections) { section in
-                    SectionLabel(title: section.title, count: section.rows.count, tint: section.tint)
+                    SectionLabel(title: section.title, count: section.count, tint: section.tint)
                     CardList(items: section.rows, insetSeparator: 42) { item in
                         Button { nav.open(.terminal(item.row.address)) } label: {
-                            AgentRowView(row: item.row, indent: item.isChild)
+                            AgentRowView(row: item.row, indent: item.isChild, parentName: item.parentName)
                         }
                         .buttonStyle(RowButtonStyle(selected: nav.selection == .terminal(item.row.address)))
                         .contextMenu { AgentMenu(address: item.row.address) }
@@ -222,8 +222,8 @@ struct HomeView: View {
 /// Precomputed, cheap view model for the home list. Built once per render
 /// from the store's derived functions; rows are plain values.
 struct HomeModel {
-    struct Item: Identifiable { var id: String { row.address }; var row: AgentRow; var isChild: Bool }
-    struct Section: Identifiable { var id: String { title }; var title: String; var tint: Color?; var rows: [Item] }
+    struct Item: Identifiable { var id: String { row.address }; var row: AgentRow; var isChild: Bool; var parentName: String? }
+    struct Section: Identifiable { var id: String { title }; var title: String; var tint: Color?; var count: Int; var rows: [Item] }
     struct SpaceItem: Identifiable, Hashable {
         var id: String; var name: String; var colorKey: String; var tabs: Int; var agents: Int
         var attention: Attention; var folder: String; var program: String?
@@ -239,21 +239,18 @@ struct HomeModel {
     @MainActor init(store: AppStore) {
         let rows = store.agentRows()
         agents = rows.count
-        // Nest sub-agents under their parent (when the parent is listed).
-        let present = Set(rows.map(\.address))
-        var children: [String: [AgentRow]] = [:]
-        for r in rows { if let p = r.parent, present.contains(p) { children[p, default: []].append(r) } }
-        let groups: [(Attention, String, Color?)] = [(.blocked, "Needs you", HC.blocked), (.working, "Working", nil),
-                                                     (.done, "Done", nil), (.idle, "Idle", nil)]
-        for (att, title, tint) in groups {
-            var items: [Item] = []
-            for r in rows where (r.attention == att || (att == .idle && r.attention == .none)) {
-                if let p = r.parent, present.contains(p) { continue }
-                items.append(Item(row: r, isChild: false))
-                for c in children[r.address] ?? [] { items.append(Item(row: c, isChild: true)) }
+        let byID = Dictionary(rows.map { ($0.address, $0) }, uniquingKeysWith: { a, _ in a })
+        sections = HomeGrouping.sections(rows.map { .init(id: $0.address, parent: $0.parent, attention: $0.attention) }).map { s in
+            let (title, tint): (String, Color?) = switch s.attention {
+            case .blocked: ("Needs you", HC.blocked)
+            case .working: ("Working", nil)
+            case .done: ("Done", nil)
+            case .idle, .none: ("Idle", nil)
             }
-            if att == .blocked { blocked = items.count }
-            if !items.isEmpty { sections.append(Section(title: title, tint: tint, rows: items)) }
+            if s.attention == .blocked { blocked = s.count }
+            return Section(title: title, tint: tint, count: s.count, rows: s.rows.compactMap { r in
+                byID[r.id].map { Item(row: $0, isChild: r.nested, parentName: r.parent.flatMap { byID[$0]?.label }) }
+            })
         }
         var agentsBySpace: [String: Int] = [:]
         for r in rows { if let s = r.spaceID { agentsBySpace[s, default: 0] += 1 } }
