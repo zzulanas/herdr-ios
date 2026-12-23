@@ -1,0 +1,799 @@
+#!/usr/bin/env python3
+"""Publish a review card: a short visual summary of finished work, for the phone.
+
+Python 3.9+, standard library only. `herdr-review --help` describes the card.
+
+A card is a folder in ~/.local/share/herdr/reviews. The `herdr-reviews` document in
+the herdr core lists the cards, so apps hear about a new one at once.
+
+The checks here are the same as in Packages/HerdrKit/Sources/HerdrKit/ReviewCard.swift,
+down to the wording of each reason. Change both together: the fixtures in
+Packages/HerdrKit/Tests/HerdrKitTests/Fixtures/reviews hold them to it.
+"""
+import argparse
+import bisect
+import contextlib
+import json
+import os
+import random
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import unicodedata
+from pathlib import Path
+
+VERSION = 1
+DOC = "herdr-reviews"
+KINDS = ("change", "report", "question")
+STATES = ("waiting", "answered")
+VERDICTS = ("approve", "comment")
+
+KB, MB = 1024, 1024 * 1024
+CARD_BYTES, IMAGE_BYTES, TOTAL_IMAGE_BYTES = 64 * KB, 2 * MB, 10 * MB
+IMAGES, BLOCKS, FACTS, LINKS = 12, 30, 20, 10
+# Characters, counted after invisible ones are written out.
+TITLE, SUMMARY, SUMMARY_LINES, ASK, CAPTION = 120, 400, 4, 300, 200
+MARKDOWN, FACT_LABEL, FACT_VALUE, LINK_TITLE, URL, ANSWER = 4000, 60, 200, 100, 1000, 4000
+
+LISTED = 100          # cards kept in the index
+KEEP_DAYS = 30        # an answered card's folder is deleted this long after the answer
+THUMB_PIXELS = 640
+THUMB_FROM = 100 * KB  # a smaller image is its own thumbnail
+IMAGE_TYPES = ("png", "jpg", "jpeg", "gif", "webp", "heic")
+
+CARD_ID = re.compile(r"(?!-)[a-z0-9-]{1,100}")
+IMAGE_NAME = re.compile(r"(?![.-])(?=.{1,100}\Z)[A-Za-z0-9._-]*\.(?i:%s)" % "|".join(IMAGE_TYPES), re.ASCII)
+TERMINAL = re.compile(r"[A-Za-z0-9._/-]{1,64}")
+LINK = re.compile(r"https://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]{1,5})?(?:[/?#](?:[A-Za-z0-9._~:/?#@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*)?")
+
+HELP = """\
+A review card shows a person finished work on their phone: a title, a few lines,
+before/after pictures, facts, and the one decision you need. Make a folder with a
+card.json and its images, then publish it.
+
+  mkdir card && cp before.png after.png card/ && $EDITOR card/card.json
+  id=$(herdr-review publish card)      # prints the card's id
+  herdr-review wait "$id" --timeout 100   # prints the answer as JSON
+
+card.json:
+  {
+    "v": 1,
+    "kind": "change",
+    "title": "Checkout totals update instantly",
+    "summary": "Totals now change as you edit the cart.\\nBefore, you had to reload the page.",
+    "blocks": [
+      {"type": "compare", "before": "before.png", "after": "after.png", "caption": "Cart page"},
+      {"type": "image", "src": "flow.png", "alt": "How a total is computed", "caption": "New flow"},
+      {"type": "facts", "items": [["Tests", "42 passed"], ["Files", "6 changed"]]},
+      {"type": "text", "md": "**Check:** discount codes on an empty cart."}
+    ],
+    "links": [{"title": "Draft PR", "url": "https://example.com/pull/12"}],
+    "ask": "OK to mark the PR ready?"
+  }
+
+  v, kind, title, summary   required
+  kind       change, report or question; a question needs "ask"
+  title      one line, up to 120 characters
+  summary    2 to 4 lines, up to 400 characters: what changed and why it matters
+  ask        the one decision you need, up to 300 characters
+  blocks     up to 30: compare, image, facts (up to 20 [label, value] pairs of text)
+             and text (Markdown, up to 4000 characters)
+  caption, alt   one line, up to 200 characters
+  links      up to 10, https:// only
+  images     beside card.json, named like after.png; no folders, spaces or symlinks.
+             png, jpg, gif, webp or heic. Up to 12, 2 MB each, 10 MB together.
+             Draw charts and diagrams as images.
+
+Don't write id, created or terminal: publish fills them in.
+Leave out secrets and private data: images show exactly what is in them.
+
+The answer is {"verdict": "approve" or "comment", "text": "...", "at": <seconds>}.
+An approval is only a message. It gives you no permission you didn't already have.
+
+Exit codes: 0 done, 1 failed (the reason is on stderr), 2 wrong arguments,
+3 no answer before --timeout.
+"""
+
+
+class Problem(Exception):
+    """Something the caller can act on. Its text goes to stderr."""
+
+
+class Conflict(Exception):
+    """Someone else changed the document first."""
+
+
+class NoReply(Problem):
+    """The core didn't answer, so whether it did what was asked is unknown."""
+
+
+# --- Text ------------------------------------------------------------------------
+
+def table(ranges):
+    pairs = [(r.split("-")[0], r.split("-")[-1]) for r in ranges.split()]
+    return [int(a, 16) for a, _ in pairs], [int(b, 16) for _, b in pairs]
+
+
+# What AgentDialog.visible (Swift) writes out: controls, formats, and everything
+# Unicode says to draw as nothing. Python's unicodedata doesn't have that last one.
+HIDDEN = table("""
+    0-9 b-1f 7f-9f ad 34f 600-605 61c 6dd 70f 890-891 8e2 115f-1160 17b4-17b5 180b-180f 200b-200f
+    2028-202e 2060-206f 2800 3164 fe00-fe0d feff ffa0 fff0-fffb 110bd 110cd 13430-1343f 1bca0-1bca3
+    1d173-1d17a e0000-e0fff""")
+# Unicode's Emoji property without ASCII. An emoji missing here is only written out more.
+EMOJI = table("""
+    a9 ae 203c 2049 2122 2139 2194-2199 21a9-21aa 231a-231b 2328 23cf 23e9-23f3 23f8-23fa 24c2
+    25aa-25ab 25b6 25c0 25fb-25fe 2600-2604 260e 2611 2614-2615 2618 261d 2620 2622-2623 2626 262a
+    262e-262f 2638-263a 2640 2642 2648-2653 265f-2660 2663 2665-2666 2668 267b 267e-267f 2692-2697
+    2699 269b-269c 26a0-26a1 26a7 26aa-26ab 26b0-26b1 26bd-26be 26c4-26c5 26c8 26ce-26cf 26d1
+    26d3-26d4 26e9-26ea 26f0-26f5 26f7-26fa 26fd 2702 2705 2708-270d 270f 2712 2714 2716 271d 2721
+    2728 2733-2734 2744 2747 274c 274e 2753-2755 2757 2763-2764 2795-2797 27a1 27b0 27bf 2934-2935
+    2b05-2b07 2b1b-2b1c 2b50 2b55 3030 303d 3297 3299 1f004 1f0cf 1f170-1f171 1f17e-1f17f 1f18e
+    1f191-1f19a 1f1e6-1f1ff 1f201-1f202 1f21a 1f22f 1f232-1f23a 1f250-1f251 1f300-1f321 1f324-1f393
+    1f396-1f397 1f399-1f39b 1f39e-1f3f0 1f3f3-1f3f5 1f3f7-1f4fd 1f4ff-1f53d 1f549-1f54e 1f550-1f567
+    1f56f-1f570 1f573-1f57a 1f587 1f58a-1f58d 1f590 1f595-1f596 1f5a4-1f5a5 1f5a8 1f5b1-1f5b2 1f5bc
+    1f5c2-1f5c4 1f5d1-1f5d3 1f5dc-1f5de 1f5e1 1f5e3 1f5e8 1f5ef 1f5f3 1f5fa-1f64f 1f680-1f6c5
+    1f6cb-1f6d2 1f6d5-1f6d8 1f6dc-1f6e5 1f6e9 1f6eb-1f6ec 1f6f0 1f6f3-1f6fc 1f7e0-1f7eb 1f7f0
+    1f90c-1f93a 1f93c-1f945 1f947-1f9ff 1fa70-1fa7c 1fa80-1fa8a 1fa8e-1fac6 1fac8 1facd-1fadc
+    1fadf-1faea 1faef-1faf8""")
+
+
+def within(ranges, char):
+    starts, ends = ranges
+    i = bisect.bisect_right(starts, ord(char)) - 1
+    return i >= 0 and ord(char) <= ends[i]
+
+
+def visible(s):
+    """`s` with invisible and reordering characters written out, like \\u{202E}."""
+    def joins_emoji(i):
+        if s[i] != "\u200d" or i + 1 >= len(s) or not within(EMOJI, s[i + 1]):
+            return False
+        before = i - 1
+        if before > 0 and s[before] == "\ufe0f":
+            before -= 1
+        return before >= 0 and within(EMOJI, s[before])
+    return "".join("\\u{%X}" % ord(c) if within(HIDDEN, c) and not joins_emoji(i) else c for i, c in enumerate(s))
+
+
+def is_blank(s):
+    return all(c == "\n" or unicodedata.category(c) == "Zs" for c in s)
+
+
+# --- Checks (keep in step with ReviewCard.swift) ------------------------------------
+
+class Field:
+    """One value in a card, and where it is, for the reason if it's refused."""
+
+    def __init__(self, value, path="", notes=None):
+        self.value, self.path = value, path
+        self.notes = [] if notes is None else notes  # what was skipped
+
+    def __getitem__(self, key):
+        return Field(self.value.get(key), "%s.%s" % (self.path, key) if self.path else key, self.notes)
+
+    def error(self, why):
+        return Problem("%s: %s" % (self.path, why))
+
+    def note_unknown(self, *known):
+        for key in self.value:
+            if key not in known:
+                self.notes.append("skipped the unknown field %s" % (self.path + "." + key if self.path else key))
+
+    def string(self):
+        if self.value is None:
+            raise self.error("missing")
+        if not isinstance(self.value, str):
+            raise self.error("must be text")
+        if any("\ud800" <= c <= "\udfff" for c in self.value):
+            raise self.error("isn't valid text (half of a character pair)")
+        return self.value
+
+    def text(self, limit, lines=None):
+        s = visible(self.string())
+        if is_blank(s):
+            raise self.error("is empty")
+        if len(s) > limit:
+            raise self.error("too long (%d characters, limit %d)" % (len(s), limit))
+        count = s.count("\n") + 1
+        if lines and count > lines:
+            raise self.error("must be one line" if lines == 1 else "too many lines (%d, limit %d)" % (count, lines))
+        return s
+
+    def optional_text(self, limit, lines=None):
+        if self.value is None or is_blank(visible(self.string())):
+            return None
+        return self.text(limit, lines)
+
+    def list(self, limit=None):
+        if self.value is None:
+            return []
+        if not isinstance(self.value, list):
+            raise self.error("must be a list")
+        if limit is not None and len(self.value) > limit:
+            raise self.error("too many (%d, limit %d)" % (len(self.value), limit))
+        return [Field(v, "%s[%d]" % (self.path, i), self.notes) for i, v in enumerate(self.value)]
+
+    def object(self):
+        if not isinstance(self.value, dict):
+            raise self.error("must be an object")
+
+    def whole(self):
+        n = self.value
+        if isinstance(n, bool) or not isinstance(n, (int, float)) or not abs(n) <= 1e15 or n != int(n):
+            return None
+        return int(n)
+
+    def check_version(self):
+        if self.value is None:
+            raise self.error("missing")
+        v = self.whole()
+        if v is None or v < VERSION:
+            raise self.error("must be %d" % VERSION)
+        if v > VERSION:
+            raise self.error("%d is newer than this version can read (%d)" % (v, VERSION))
+
+    def time(self):
+        if self.value is None:
+            raise self.error("missing")
+        t = self.whole()
+        if t is None or not 1 <= t <= 253402300799:
+            raise self.error("must be a time in whole seconds since 1970")
+        return t
+
+    def id(self):
+        if not CARD_ID.fullmatch(self.string()):
+            raise self.error("not a card id")
+        return self.value
+
+    def one_of(self, words):
+        if self.string() not in words:
+            raise self.error("must be " + " or ".join([", ".join(words[:-1]), words[-1]]))
+        return self.value
+
+    def terminal(self):
+        if self.value is not None and not TERMINAL.fullmatch(self.string()):
+            raise self.error("not a terminal address")
+        return self.value
+
+    def image(self):
+        name = self.string()
+        if not IMAGE_NAME.fullmatch(name):
+            raise self.error("must be a plain file name like after.png (letters, digits, . _ - and one of: %s)" % ", ".join(IMAGE_TYPES))
+        return name
+
+    def link(self):
+        self.object()
+        self.note_unknown("title", "url")
+        title = self["title"].text(LINK_TITLE, 1)
+        url = self["url"].string()
+        if len(url) > URL or not LINK.fullmatch(url):
+            raise self["url"].error("must be a plain https:// link of at most %d characters" % URL)
+        return {"title": title, "url": url}
+
+    def block(self):
+        """None for a type this version doesn't know."""
+        self.object()
+        kind = self["type"].string()
+        if kind == "compare":
+            self.note_unknown("type", "before", "after", "caption")
+            return some(type=kind, before=self["before"].image(), after=self["after"].image(),
+                        caption=self["caption"].optional_text(CAPTION, 1))
+        if kind == "image":
+            self.note_unknown("type", "src", "alt", "caption")
+            return some(type=kind, src=self["src"].image(), alt=self["alt"].optional_text(CAPTION, 1),
+                        caption=self["caption"].optional_text(CAPTION, 1))
+        if kind == "facts":
+            self.note_unknown("type", "items")
+            items = self["items"].list(FACTS)
+            if not items:
+                raise self["items"].error("is empty")
+            facts = []
+            for item in items:
+                if not isinstance(item.value, list) or len(item.value) != 2:
+                    raise item.error("must be a pair: [label, value]")
+                label, value = item.list()
+                facts.append([label.text(FACT_LABEL, 1), value.text(FACT_VALUE, 1)])
+            return {"type": kind, "items": facts}
+        if kind == "text":
+            self.note_unknown("type", "md")
+            return {"type": kind, "md": self["md"].text(MARKDOWN)}
+        self.notes.append("skipped %s: unknown block type %s (known: compare, image, facts, text)" % (self.path, json.dumps(kind)))
+        return None
+
+    def entry(self):
+        self.object()
+        return some(id=self["id"].id(), title=self["title"].text(TITLE, 1), kind=self["kind"].one_of(KINDS),
+                    terminal=self["terminal"].terminal(), created=self["created"].time(), state=self["state"].one_of(STATES))
+
+
+def some(**fields):
+    return {k: v for k, v in fields.items() if v is not None}
+
+
+def parse(data, name):
+    def reject(word):
+        raise ValueError(word)
+
+    def pairs(items):
+        o = dict(items)
+        if len(o) != len(items):
+            raise Problem("%s: the same field is there twice" % name)
+        return o
+    try:
+        value = json.loads(data.decode("utf-8-sig"), parse_constant=reject, object_pairs_hook=pairs)
+    except (ValueError, RecursionError) as e:
+        error = Problem("%s: not valid JSON" % name)
+        error.detail = str(e)
+        raise error
+    if not isinstance(value, dict):
+        raise Problem("%s: must be an object" % name)
+    return value
+
+
+def check_size(data):
+    if len(data) > CARD_BYTES:
+        raise Problem("card.json: too big (%d bytes, limit %d)" % (len(data), CARD_BYTES))
+    return data
+
+
+def read_card(data):
+    """The card in the bytes of a card.json."""
+    return check_card(parse(check_size(data), "card.json"))[0]
+
+
+def check_card(value):
+    """The card with only what is known and checked, and notes about what was skipped."""
+    f = Field(value)
+    f["v"].check_version()
+    f.note_unknown("v", "id", "title", "summary", "kind", "blocks", "links", "ask", "terminal", "created")
+    card = some(
+        v=VERSION, id=f["id"].id(), title=f["title"].text(TITLE, 1), summary=f["summary"].text(SUMMARY, SUMMARY_LINES),
+        kind=f["kind"].one_of(KINDS), blocks=[b for b in (x.block() for x in f["blocks"].list(BLOCKS)) if b],
+        links=[x.link() for x in f["links"].list(LINKS)], ask=f["ask"].optional_text(ASK),
+        terminal=f["terminal"].terminal(), created=f["created"].time())
+    if card["kind"] == "question" and "ask" not in card:
+        raise f["ask"].error("a question card needs it")
+    count = len(card_images(card))
+    if count > IMAGES:
+        raise f["blocks"].error("too many images (%d, limit %d)" % (count, IMAGES))
+    return card, f.notes
+
+
+def card_images(card):
+    """The image files it uses, each once, in order."""
+    return list(dict.fromkeys(b[k] for b in card["blocks"] for k in ("before", "after", "src") if k in b))
+
+
+def read_answer(data):
+    f = Field(parse(data, "answer.json"))
+    answer = {"verdict": f["verdict"].one_of(VERDICTS), "text": f["text"].optional_text(ANSWER) or "", "at": f["at"].time()}
+    if answer["verdict"] == "comment" and not answer["text"]:
+        raise f["text"].error("a comment needs it")
+    return answer
+
+
+def raw_index(value):
+    """The entries as they are in the document, readable or not. Raises rather than
+    let anyone write over an index this version doesn't understand."""
+    if value is None:
+        return []
+    if not isinstance(value, dict):
+        raise Problem("index: must be an object")
+    f = Field(value)
+    f["v"].check_version()
+    if not isinstance(value.get("cards"), list):
+        raise f["cards"].error("must be a list")
+    return value["cards"]
+
+
+def read_index(value):
+    """The readable entries, and why the others were left out."""
+    entries, problems, seen = [], [], set()
+    for f in Field(raw_index(value), "cards").list():
+        try:
+            entry = f.entry()
+            if entry["id"] in seen:
+                raise f["id"].error("listed twice")
+            seen.add(entry["id"])
+            entries.append(entry)
+        except Problem as e:
+            problems.append(str(e))
+    return entries, problems
+
+
+# --- The core ----------------------------------------------------------------------
+
+def find_hc():
+    local = os.path.expanduser("~/.local/bin/herdr-core")
+    hc = shutil.which("hc") or shutil.which("herdr-core") or (local if os.access(local, os.X_OK) else None)
+    if not hc:
+        raise Problem("can't find hc (herdr-core). Install it, or add its folder to PATH.")
+    return hc
+
+
+def call(method, **params):
+    request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n"
+    try:
+        done = subprocess.run([find_hc(), "connect"], input=request.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+    except subprocess.TimeoutExpired:
+        raise NoReply("the herdr core didn't answer within 20 seconds")
+    except OSError as e:
+        raise Problem("can't run hc: %s" % e)
+    for line in done.stdout.splitlines():
+        try:
+            reply = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(reply, dict) or reply.get("id") != 1:
+            continue
+        error = reply.get("error")
+        if error is None and isinstance(reply.get("result"), dict):
+            return reply["result"]
+        error = error if isinstance(error, dict) else {}
+        if (error.get("data") or {}).get("kind") == "conflict":
+            raise Conflict()
+        raise Problem("the herdr core refused %s: %s" % (method, error.get("message", "no reason given")))
+    said = done.stderr.decode("utf-8", "replace").strip().splitlines()
+    raise NoReply("the herdr core didn't answer" + (": " + said[-1] if said else ""))
+
+
+def change_index(change, tries=40):
+    """Applies `change` to the raw entries, again on fresh ones whenever someone else
+    wrote first. Entries and fields this version doesn't know are kept."""
+    unsure = 0  # writes and reads that got no reply
+    for attempt in range(tries):
+        try:
+            doc = call("doc.get", name=DOC)
+            before = raw_index(doc.get("value"))
+            after = change(list(before))
+            if after == before:
+                return
+            call("doc.set", name=DOC, value=dict(doc.get("value") or {}, v=VERSION, cards=after), version=doc.get("version"))
+            return
+        except Conflict:
+            time.sleep(random.uniform(0, 0.02 * min(attempt + 1, 10)))
+        except NoReply:
+            # A write may have arrived. Trying again is safe: `change` gives the same result twice.
+            unsure += 1
+            if unsure == 3:
+                raise
+        except Problem as e:
+            raise NoReply(str(e)) if unsure else e
+    raise (NoReply if unsure else Problem)("the index kept changing while writing it. Try again.")
+
+
+def entry_id(entry):
+    return entry.get("id") if isinstance(entry, dict) else None
+
+
+def trimmed(entries):
+    """At most LISTED entries, newest first. Answered ones go first."""
+    while len(entries) > LISTED:
+        answered = [i for i, e in enumerate(entries) if isinstance(e, dict) and e.get("state") == "answered"]
+        del entries[answered[-1] if answered else -1]
+    return entries
+
+
+# --- Files -------------------------------------------------------------------------
+
+def reviews_dir():
+    return Path.home() / ".local/share/herdr/reviews"
+
+
+def open_folder(path):
+    """A folder to read files from, by descriptor, so it can't be swapped halfway."""
+    path = os.path.abspath(path)  # also drops a trailing slash, which would follow a symlink
+    if os.path.islink(path):
+        raise Problem("%s is a symlink. Give the folder itself." % path)
+    try:
+        return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as e:
+        raise Problem("can't open the folder %s: %s" % (path, e.strerror))
+
+
+def read_file(folder, name, limit):
+    """A regular file directly in `folder`; never through a symlink."""
+    try:
+        # NONBLOCK: opening a pipe would otherwise wait forever.
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        raise Problem("%s: not in the folder" % name)
+    except OSError as e:
+        with contextlib.suppress(OSError):
+            if stat.S_ISLNK(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode):
+                raise Problem("%s: is a symlink. Copy the file itself into the folder." % name)
+        raise Problem("%s: can't read it: %s" % (name, e.strerror))
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Problem("%s: not a regular file" % name)
+        if info.st_size > limit:
+            raise Problem("%s: too big (%d bytes, limit %d)" % (name, info.st_size, limit))
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise Problem("%s: too big (limit %d bytes)" % (name, limit))
+    return data
+
+
+def is_image(data):
+    return (data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a"))
+            or data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+            or data[4:8] == b"ftyp" and data[8:12] in (b"heic", b"heix", b"hevc", b"mif1", b"msf1"))
+
+
+def read_images(folder, names):
+    images, total, lower = {}, 0, {}
+    for name in names:
+        twin = lower.setdefault(name.lower(), name)
+        if twin != name:
+            raise Problem("%s and %s: names must differ by more than upper and lower case" % (twin, name))
+        data = read_file(folder, name, IMAGE_BYTES)
+        if not is_image(data):
+            raise Problem("%s: not a PNG, JPEG, GIF, WebP or HEIC image" % name)
+        total += len(data)
+        if total > TOTAL_IMAGE_BYTES:
+            raise Problem("the images are too big together (limit %d bytes)" % TOTAL_IMAGE_BYTES)
+        images[name] = data
+    return images
+
+
+def write_file(path, data):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(fd)
+
+
+def write_thumbnail(folder, name):
+    """thumbs/<name>.jpg, if this machine has a tool that can. The app does without."""
+    src, out = str(folder / name), folder / "thumbs" / (name + ".jpg")
+    sips, magick = shutil.which("sips"), shutil.which("magick") or shutil.which("convert")
+    if sips:
+        command = [sips, "-Z", str(THUMB_PIXELS), "-s", "format", "jpeg", src, "--out", str(out)]
+    elif magick:
+        command = [magick, src + "[0]", "-auto-orient", "-thumbnail", "%dx%d>" % (THUMB_PIXELS, THUMB_PIXELS), "-strip", str(out)]
+    else:
+        return
+    out.parent.mkdir(mode=0o700, exist_ok=True)
+    try:
+        ok = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20).returncode == 0
+        if ok and out.stat().st_size > 0:
+            out.chmod(0o600)
+            return
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    with contextlib.suppress(OSError):
+        out.unlink()
+
+
+def saved_file(card_id, name, limit):
+    """A file of a published card, or None if the card or the file isn't there."""
+    path = reviews_dir() / card_id
+    if not os.path.lexists(path / name):
+        return None
+    folder = open_folder(path)
+    try:
+        return read_file(folder, name, limit)
+    finally:
+        os.close(folder)
+
+
+def saved_answer(card_id):
+    data = saved_file(card_id, "answer.json", CARD_BYTES)
+    return None if data is None else read_answer(data)
+
+
+def delete_expired():
+    """Cards answered more than KEEP_DAYS ago, and what an interrupted publish left behind."""
+    now, expired = time.time(), []
+    for folder in reviews_dir().iterdir():
+        with contextlib.suppress(Problem, OSError):
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            if folder.name.startswith(".new-") and now - folder.stat().st_mtime > 86400:
+                shutil.rmtree(folder)
+            elif CARD_ID.fullmatch(folder.name):
+                answer = saved_answer(folder.name)
+                if answer and now - answer["at"] > KEEP_DAYS * 86400:
+                    expired.append(folder)
+    if expired:
+        names = {f.name for f in expired}
+        change_index(lambda entries: [e for e in entries if entry_id(e) not in names])
+        for folder in expired:
+            shutil.rmtree(folder)
+
+
+# --- Commands ----------------------------------------------------------------------
+
+def new_id(title, now):
+    slug = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode().lower())
+    return "%s-%s-%s" % (time.strftime("%Y%m%d-%H%M", time.gmtime(now)), slug[:40].strip("-") or "card", secrets.token_hex(4))
+
+
+def tidy(value):
+    """Tabs and Windows line ends as spaces and newlines; they would be shown as \\u{9} and \\u{D}."""
+    if isinstance(value, str):
+        return value.replace("\r\n", "\n").replace("\t", "    ")
+    if isinstance(value, list):
+        return [tidy(v) for v in value]
+    if isinstance(value, dict):
+        return {k: tidy(v) for k, v in value.items()}
+    return value
+
+
+def note(text):
+    print("herdr-review: " + visible(text), file=sys.stderr)
+
+
+def publish(args):
+    now = int(time.time())
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    if not terminal or not TERMINAL.fullmatch(terminal):
+        terminal = None
+        note("no HC_TERMINAL_ID here, so the answer can't be sent to you. Use `herdr-review wait <id>`.")
+    source = open_folder(args.folder)
+    try:
+        written = tidy(parse(read_file(source, "card.json", CARD_BYTES), "card.json"))
+        card_id = new_id(str(written.get("title")), now)
+        card, notes = check_card(dict(written, id=card_id, created=now, terminal=terminal))
+        images = read_images(source, card_images(card))
+    finally:
+        os.close(source)
+    for text in notes:
+        note(text)
+    out = check_size((json.dumps(card, ensure_ascii=False, indent=2) + "\n").encode())
+    # Before anything is written: is there a core, and an index this version may change?
+    raw_index(call("doc.get", name=DOC).get("value"))
+
+    reviews_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
+    reviews_dir().chmod(0o700)
+    folder, unfinished = reviews_dir() / card_id, reviews_dir() / (".new-" + card_id)
+    unfinished.mkdir(mode=0o700)
+    try:
+        for name, image in images.items():
+            write_file(unfinished / name, image)
+            if len(image) >= THUMB_FROM:
+                write_thumbnail(unfinished, name)
+        write_file(unfinished / "card.json", out)
+        unfinished.rename(folder)
+    except BaseException:
+        shutil.rmtree(unfinished, ignore_errors=True)
+        raise
+
+    entry = some(id=card_id, title=card["title"], kind=card["kind"], terminal=terminal, created=now, state="waiting")
+    try:
+        change_index(lambda entries: trimmed([entry] + [e for e in entries if entry_id(e) != card_id]))
+    except NoReply as e:
+        raise Problem("%s. The card %s is saved, but may not be listed: check `herdr-review list`. "
+                      "If it isn't there, run `herdr-review rm %s` and publish again." % (e, card_id, card_id))
+    except Problem:
+        shutil.rmtree(folder, ignore_errors=True)  # surely not listed
+        raise
+    print(card_id)
+    try:
+        delete_expired()
+    except (Problem, OSError) as e:
+        note("published, but couldn't delete old cards: %s" % e)
+
+
+def list_cards(args):
+    entries, problems = read_index(call("doc.get", name=DOC).get("value"))
+    for text in problems:
+        note("skipped an entry: " + text)
+    for entry in entries:
+        # The answer is saved before the index changes.
+        with contextlib.suppress(Problem):
+            if saved_answer(entry["id"]):
+                entry["state"] = "answered"
+    if args.json:
+        print(json.dumps(entries, ensure_ascii=False, indent=2))
+        return
+    for e in entries:
+        print("%s  %-8s  %-8s  %s" % (e["id"], e["state"], e["kind"], e["title"]))
+
+
+def card_argument(args):
+    if not CARD_ID.fullmatch(args.id):
+        raise Problem("%s: not a card id. `herdr-review list` shows them." % json.dumps(args.id))
+    return args.id
+
+
+def show(args):
+    card_id = card_argument(args)
+    data = saved_file(card_id, "card.json", CARD_BYTES)
+    if data is None:
+        raise Problem("no card %s here" % card_id)
+    print(json.dumps({"card": read_card(data), "folder": str(reviews_dir() / card_id), "answer": saved_answer(card_id)},
+                     ensure_ascii=False, indent=2))
+
+
+def wait(args):
+    card_id = card_argument(args)
+    end = None if args.timeout is None else time.monotonic() + args.timeout
+    unreadable = 0
+    while True:
+        if not (reviews_dir() / card_id).is_dir():
+            raise Problem("no card %s here: it was removed or never published" % card_id)
+        try:
+            answer = saved_answer(card_id)
+            if answer:
+                print(json.dumps(answer, ensure_ascii=False))
+                return 0
+            unreadable = 0
+        except Problem:
+            unreadable += 1  # may be half written
+            if unreadable == 5:
+                raise
+        left = 1.0 if end is None else end - time.monotonic()
+        if left <= 0:
+            note("no answer yet to %s. Run the same command again to keep waiting." % card_id)
+            return 3
+        time.sleep(min(1.0, left))
+
+
+def remove(args):
+    card_id = card_argument(args)
+    folder = reviews_dir() / card_id
+    listed = []
+
+    def without(entries):
+        listed[:] = [e for e in entries if entry_id(e) == card_id] or listed
+        return [e for e in entries if entry_id(e) != card_id]
+    change_index(without)  # first, so the index never lists a card that is gone
+    there = os.path.lexists(folder)
+    if folder.is_symlink():
+        folder.unlink()
+    elif there:
+        shutil.rmtree(folder)
+    if not listed and not there:
+        raise Problem("no card %s here" % card_id)
+    print("removed " + card_id)
+
+
+def seconds(text):
+    value = float(text)
+    if not 0 <= value < float("inf"):
+        raise ValueError(text)
+    return value
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="herdr-review", description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", metavar="<command>", required=True)
+
+    def command(name, run, text, *arguments):
+        p = commands.add_parser(name, help=text, description=text)
+        p.set_defaults(run=run)
+        for flags, options in arguments:
+            p.add_argument(flags, **options)
+    card_id = ("id", dict(help="the id that publish printed"))
+    command("publish", publish, "check a folder with a card.json, publish it and print its id",
+            ("folder", dict(help="the folder with card.json and its images")))
+    command("list", list_cards, "list the cards, newest first", ("--json", dict(action="store_true", help="print JSON")))
+    command("show", show, "print a card, its folder and its answer as JSON", card_id)
+    command("wait", wait, "wait for the answer and print it as JSON", card_id,
+            ("--timeout", dict(type=seconds, metavar="SECONDS", help="give up after this long, with exit code 3 (default: never)")))
+    command("rm", remove, "delete a card, answered or not", card_id)
+    args = parser.parse_args(argv)
+    try:
+        return args.run(args) or 0
+    except Problem as e:
+        detail = getattr(e, "detail", None)
+        note("%s (%s)" % (e, detail) if detail else str(e))
+    except OSError as e:
+        note(str(e))
+    except RecursionError:
+        note("card.json: nested too deeply")
+    except KeyboardInterrupt:
+        return 130
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
