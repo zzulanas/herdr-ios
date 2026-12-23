@@ -45,7 +45,10 @@ extension AppStore {
                 "status_ms": .number(now - agoMin * 60_000), "created_ms": .number(now - 3_600_000), "keep": true,
                 "pid": .number(Double(2_400_000 + (Int(addr.dropFirst()) ?? 0))),
             ]
-            if let status { o["status"] = .object(["state": .string(status), "app": app.map(JSONValue.string) ?? .null]) }
+            if let status {
+                o["status"] = .object(["state": .string(status), "app": app.map(JSONValue.string) ?? .null,
+                                       "msg": .string(status == "blocked" ? "approve Bash: \(DemoData.firstCommand.0)" : "")])
+            }
             if let parent { o["parent"] = .string(parent) }
             if let name { o["name"] = .string(name) }
             return TerminalRecord(raw: .object(o))
@@ -107,6 +110,19 @@ extension AppStore {
         let now = Date()
         ChatModel.demoPost(address, [.user(text, now)])
         setDemoStatus(address, "working")
+        if text.contains("edit-machine"), let m = activeMachine {   // as if its port was edited, and then edited back
+            var other = m
+            other.port += 1
+            saveMachine(other, password: nil)
+            saveMachine(m, password: nil)
+        }
+        if text.contains("ask-first") {   // comes back with a permission dialog
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(8))
+                self.setDemoStatus(address, "blocked")
+            }
+            return
+        }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(1.5))
             ChatModel.demoPost(address, [.text("Looking into it."),
@@ -117,6 +133,38 @@ extension AppStore {
         }
     }
 
+    /// The blocked agent's screen. HERDR_DEBUG_DIALOG picks what it shows: "question" (options
+    /// with descriptions), "long" (a 15-line command), "checklist" (several choices, so no buttons), "unreadable" (no dialog the app can parse), "changes" (a different
+    /// request replaces it just before the first tap is answered); default: approve a command.
+    func demoRead(_ address: String) -> String {
+        guard terminals[address]?.statusWord == "blocked" else { return "❯ \n" }
+        switch ProcessInfo.processInfo.environment["HERDR_DEBUG_DIALOG"] {
+        case "question": return DemoData.questionDialog
+        case "long": return DemoData.commandDialog(DemoData.longCommand)
+        case "checklist": return DemoData.checklistDialog
+        case "unreadable": return "Some screen the app can't read\n"
+        default: return DemoData.commandDialog(Self.demoChanged ? DemoData.secondCommand : DemoData.firstCommand)
+        }
+    }
+
+    private static var demoChanged = false
+    /// Called between a tap on the card and the check before sending, as if someone answered at the desk.
+    func demoBeforeAnswer() {
+        if ProcessInfo.processInfo.environment["HERDR_DEBUG_DIALOG"] == "changes" { Self.demoChanged = true }
+    }
+
+    /// Keys show up in the chat, so a test can see that one was sent (or wasn't).
+    /// HERDR_DEBUG_KEY_DELAY: seconds the call takes, as when the core holds a key.
+    /// HERDR_DEBUG_KEY_IGNORED=1: it is confirmed, but the agent stays on its dialog.
+    func demoKeys(_ address: String, _ keys: [String]) async {
+        if let s = ProcessInfo.processInfo.environment["HERDR_DEBUG_KEY_DELAY"].flatMap(Double.init) {
+            try? await Task.sleep(for: .seconds(s))
+        }
+        ChatModel.demoPost(address, [.command("keys: \(keys.joined(separator: " "))")])
+        if ProcessInfo.processInfo.environment["HERDR_DEBUG_KEY_IGNORED"] == "1" { return }
+        if terminals[address]?.statusWord == "blocked" { setDemoStatus(address, "working") }
+    }
+
     struct DemoError: LocalizedError { var errorDescription: String? { "Demo send failed" } }
 
     func setDemoStatus(_ address: String, _ word: String) {
@@ -125,16 +173,79 @@ extension AppStore {
         st["state"] = .string(word)
         o["status"] = .object(st)
         terminals[address] = TerminalRecord(raw: .object(o))
+        settleKeyCalls()
     }
 }
 
 enum DemoData {
+    static let firstCommand = ("npm run test -- --runInBand", "Run the test suite")
+    static let longCommand = ((1...14).map { "npm run build:step\($0) &&" }.joined(separator: "\n ") + "\n rm -rf build dist", "Build every step, then clean up")
+    static let secondCommand = ("rm -rf build dist", "Delete the build output")
+
+    private static let rule = String(repeating: "─", count: 80), dashes = String(repeating: "╌", count: 80)
+
+    /// Claude Code's dialogs, as `terminal.read` returns them.
+    static func commandDialog(_ command: (String, String)) -> String {
+        """
+        ⏺ Bash(\(command.0))
+          ⎿  Waiting…
+
+        \(rule)
+         Bash command
+         \(command.1)
+
+        \(dashes)
+         \(command.0)
+        \(dashes)
+
+         Do you want to proceed?
+         ❯ 1. Yes
+           2. Yes, and always allow access to /home/dev/projects/herdr-ios from this
+              project
+           3. Yes, and switch to auto mode · auto mode handles these prompts for you
+           4. No
+
+         tab to amend · esc to cancel
+        """
+    }
+
+    static let questionDialog = """
+        \(rule)
+          Ask · Token store
+
+          Where should the app keep the OAuth refresh token?
+          ❯ 1. Keychain
+               Encrypted by the system and kept out of backups
+            2. App group file
+               Shared with extensions, needs its own encryption
+            3. Memory only
+               Sign in again after every launch
+            4. Type something else
+
+          ↑/↓ to navigate · enter to select · esc to cancel
+        """
+
+    static let checklistDialog = """
+        \(rule)
+          Ask · Checks
+
+          Which checks should run before a release?
+          ❯ 1. [ ] Lint
+                   Style and unused code
+            2. [✔] Unit tests
+                   Fast, no network
+            3. [ ] Type something else
+               Submit
+
+          ↑/↓ to navigate · space to toggle · esc to cancel
+        """
+
     /// A plausible first paint for the terminal screen (VT bytes).
     static func screen(for address: String, record: TerminalRecord?) -> [UInt8] {
         let cols = record?.cols ?? 133
         let e = "\u{1b}["
         let dim = "\(e)38;5;8m", reset = "\(e)0m", orange = "\(e)38;2;217;119;87m", bold = "\(e)1m"
-        let green = "\(e)32m", yellow = "\(e)33m", blue = "\(e)34m", cyan = "\(e)36m", red = "\(e)31m"
+        let green = "\(e)32m", yellow = "\(e)33m", blue = "\(e)34m", red = "\(e)31m"
         var s = "\(e)H\(e)2J"
         func line(_ t: String = "") { s += t + "\r\n" }
         func box(_ title: String, _ body: [String]) {
@@ -178,8 +289,7 @@ enum DemoData {
         line("     \(dim)14\(reset) \(green)+   const commit = useDebouncedCallback(onChange, 120);\(reset)")
         line()
         if record?.statusWord == "blocked" {
-            box("\(bold)Bash command\(reset)", ["", "  \(cyan)npm run test -- --runInBand\(reset)", "  Run the test suite", "",
-                                                "Do you want to proceed?", "\(cyan)❯ 1. Yes\(reset)", "  2. Yes, and don't ask again for npm run test commands", "  3. No, and tell Claude what to do differently \(dim)(esc)\(reset)"])
+            for l in commandDialog(firstCommand).components(separatedBy: "\n") { line(l) }
         } else {
             line("\(yellow)✶\(reset) \(yellow)Wiring the slider into chart queries…\(reset) \(dim)(42s · ↓ 1.9k tokens · esc to interrupt)\(reset)")
             line()

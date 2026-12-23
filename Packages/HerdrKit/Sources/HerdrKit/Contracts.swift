@@ -32,6 +32,8 @@ public struct HerdrError: Error, LocalizedError, Sendable, Equatable {
         self.code = code; self.kind = kind; self.message = message; self.hint = hint
     }
     public var errorDescription: String? { hint.map { "\(message) (\($0))" } ?? message }
+    /// There was no connection to send on: the core never saw the call.
+    public static let notConnected = HerdrError(code: -1, kind: "not_connected", message: "Not connected", hint: "reconnecting to the machine")
     public static let lost = HerdrError(code: -1, kind: "lost", message: "Lost the core")
 }
 
@@ -70,6 +72,8 @@ public struct TerminalRecord: Identifiable, Equatable, Sendable {
     /// Status word from OSC 7501 ("working", "blocked", "done", "idle", "error", ...); nil = plain shell.
     public var statusWord: String? { raw["status"]["state"].string }
     public var statusApp: String? { raw["status"]["app"].string }
+    /// What the program says it is doing or asking ("approve Bash: npm test"); "" = it didn't say.
+    public var statusMessage: String { raw["status"]["msg"].string ?? "" }
     public var parent: String? { raw["parent"].string }
     public var name: String? { raw["name"].string }
     public var turn: UInt64 { raw["turn"].uint64 ?? 0 }

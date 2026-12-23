@@ -61,7 +61,8 @@ struct ChatView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
                 if att == .blocked { BlockedCard(address: address) }
-                ChatComposer(address: address, working: att == .working)
+                ChatComposer(address: address, working: att == .working,
+                             waiting: AgentSend.isWaitingOnChoice(rec?.statusWord))
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
@@ -472,98 +473,216 @@ struct ChatMarkdown: View {
 
 // MARK: Blocked card
 
-/// The agent's own dialog (permission or question), read from its screen,
-/// as buttons. Sends the option's number key; never resends.
+/// The agent's own dialog (permission or question), read from its screen, as
+/// buttons. A tap re-reads the screen and sends the option's number key only if
+/// the same dialog is still up; it never resends.
+///
+/// This narrows the race but can't close it. The core holds a key until nobody
+/// has typed at the desk for about 3 s, however long that takes, then types it
+/// into whatever is showing. So an answer given at the desk between our check and
+/// that moment can leave our key for the next dialog. If our call gives up first,
+/// the key may still be held, and no card offers buttons (`PendingInput.KeyCall`).
+/// Only a "send if the screen still matches" call in the core would close it.
+///
+/// The rules live in HerdrKit's `AnswerCard`; this draws it and runs the reads.
 private struct BlockedCard: View {
     let address: String
     @Environment(AppStore.self) private var store
-    @State private var dialog: Dialog?
-    @State private var sent: String?
-
-    struct Dialog: Equatable { var question: String; var options: [(key: String, label: String)]
-        static func == (a: Dialog, b: Dialog) -> Bool { a.question == b.question && a.options.map(\.label) == b.options.map(\.label) }
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("agentViewMode") private var mode = "chat"
+    @State private var state = AnswerCard()
+    /// Always with the store's current key call, which outlives this view.
+    private var card: AnswerCard {
+        get { var c = state; c.keyCall = store.keyCall(for: address); return c }
+        nonmutating set { state = newValue }
     }
 
+    private struct WatchKey: Equatable { var address: String; var connected: Bool; var active: Bool }
+
     var body: some View {
+        let rec = store.terminals[address]
+        let waiting = AgentSend.isWaitingOnChoice(rec?.statusWord)
+        let asked = waiting ? card.dialog : nil
+        // The agent's own words only when the screen says nothing: they can lag behind it.
+        let about = asked?.detail ?? AgentDialog.visible(rec?.statusMessage ?? "")
         VStack(alignment: .leading, spacing: 10) {
-            Label(dialog?.question ?? "\(store.displayName(of: address)) needs you", systemImage: "hand.raised.fill")
+            iconLabel(asked.flatMap { $0.question.isEmpty ? nil : $0.question } ?? "\(store.displayName(of: address)) needs you",
+                      "hand.raised.fill")
                 .font(HF.ui(14.5, .semibold))
                 .foregroundStyle(HC.fg)
-                .lineLimit(4)
-            if let dialog, !dialog.options.isEmpty {
-                ForEach(dialog.options, id: \.key) { o in
-                    Button { choose(o.key) } label: {
-                        HStack(spacing: 10) {
-                            Text(o.key).font(HF.mono(13, .semibold)).foregroundStyle(HC.dim).frame(width: 16)
-                            Text(o.label).font(HF.ui(14.5)).foregroundStyle(HC.fg).multilineTextAlignment(.leading)
-                            Spacer(minLength: 0)
-                            if sent == o.key { ProgressView().controlSize(.small) }
-                        }
-                        .padding(.horizontal, 12).frame(minHeight: 44)
-                        .contentShape(.rect(cornerRadius: 12))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dialog-question")
+            if waiting, let note = card.note {
+                iconLabel(Self.text(note), "arrow.triangle.2.circlepath")
+                    .font(HF.ui(13)).foregroundStyle(HC.blocked)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dialog-note")
+            }
+            if !about.isEmpty { detail(about).id(asked) }
+            let choices = waiting ? card.choices : []
+            if let asked, !choices.isEmpty {
+                CappedScroll(maxHeight: 300, name: "options") {
+                    VStack(spacing: 8) {
+                        ForEach(choices, id: \.key) { option($0, in: asked) }
                     }
-                    .buttonStyle(.plain)
-                    .background(HC.raised, in: .rect(cornerRadius: 12))
-                    .disabled(sent != nil)
                 }
-            } else {
-                Text("Open Terminal to answer it, or send a reply below.")
-                    .font(HF.ui(13)).foregroundStyle(HC.muted)
+                .id(asked)
+            }
+            if !waiting {
+                terminalLink("It stopped with an error. Send it a message, or look in Terminal.")
+            } else if card.unanswered {
+                terminalLink("No reply to your answer; it may still arrive. Check in Terminal.")
+            } else if card.otherKeyOut {
+                terminalLink("Your last answer is still on its way.")
+            } else if !card.current, asked == nil {
+                Text("Reading the screen…").font(HF.ui(13)).foregroundStyle(HC.muted)
+            } else if choices.isEmpty {
+                terminalLink(asked?.takingText == true ? "It's waiting for typed text." : "This one can't be answered here.")
+            } else if let other = asked?.options.first(where: \.needsText) {
+                terminalLink("To answer in words (“\(other.label)”), use Terminal.")
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassEffect(.regular.tint(HC.blocked.opacity(0.12)), in: .rect(cornerRadius: 22))
-        .task(id: address) { await watch() }
+        .task(id: WatchKey(address: address, connected: store.phase == .connected, active: scenePhase == .active)) {
+            card.restart()
+            guard store.phase == .connected, scenePhase == .active else { return }
+            await watch()
+        }
+        .task(id: card.nextChange) {
+            guard let due = card.nextChange else { return }
+            try? await Task.sleep(for: .seconds(max(0, due - card.now) + 0.02))
+            if !Task.isCancelled { card.refresh() }
+        }
+        .onChange(of: waiting) { _, w in if !w { card.stoppedWaiting() } }
+    }
+
+    private static func text(_ n: AnswerCard.Note) -> String {
+        switch n {
+        case .newQuestion: "This is a new question."
+        case .changedNothingSent: "The question changed, so nothing was sent."
+        case .uncheckedNothingSent: "Couldn't check the screen, so nothing was sent."
+        case .answerNotShown: "Your answer hasn't shown up yet."
+        }
+    }
+
+    /// A label whose icon says nothing the text doesn't, so VoiceOver skips it.
+    private func iconLabel(_ text: String, _ symbol: String) -> some View {
+        Label(text, systemImage: symbol)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
+            .accessibilityAddTraits(.isStaticText)
+    }
+
+    private func terminalLink(_ why: String) -> some View {
+        HStack(spacing: 10) {
+            Text(why).font(HF.ui(13)).foregroundStyle(HC.muted).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("Open Terminal") { withAnimation(.smooth(duration: 0.25)) { mode = "terminal" } }
+                .font(HF.ui(13, .semibold)).foregroundStyle(HC.accent)
+                .buttonStyle(.plain).fixedSize()
+                .frame(minHeight: 32).contentShape(.rect)
+        }
+    }
+
+    private func detail(_ s: String) -> some View {
+        CappedScroll(maxHeight: 150, name: "detail") {
+            Text(s)
+                .font(HF.mono(12))
+                .foregroundStyle(HC.muted)
+                .textSelection(.enabled)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("dialog-detail")
+        }
+        .background(HC.background, in: .rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(HC.border, lineWidth: 1))
+    }
+
+    private func option(_ o: AgentDialog.Option, in shown: AgentDialog) -> some View {
+        Button { choose(o.key, in: shown) } label: {
+            HStack(spacing: 10) {
+                Text(o.key).font(HF.mono(13, .semibold)).foregroundStyle(HC.dim).frame(width: 16)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(o.label).font(HF.ui(14.5)).foregroundStyle(HC.fg)
+                    if !o.detail.isEmpty { Text(o.detail).font(HF.ui(12.5)).foregroundStyle(HC.muted) }
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)   // the whole label, always
+                Spacer(minLength: 0)
+                if card.pendingKey == o.key { ProgressView().controlSize(.small) }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44)
+            .contentShape(.rect(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .background(HC.raised, in: .rect(cornerRadius: 12))
+        .opacity(card.canAnswer || card.pendingKey == o.key ? 1 : 0.5)
+        .disabled(!card.canAnswer)
+        .accessibilityIdentifier("dialog-option-\(o.key)")
     }
 
     private func watch() async {
         while !Task.isCancelled {
-            if let text = try? await store.read(address, lines: 0) {
-                let d = Self.parse(text)
-                if d != dialog { dialog = d; sent = nil }
-            }
+            let text = try? await store.read(address, lines: 0)
+            if Task.isCancelled { return }
+            if let text {
+                card.read(text)
+                if let d = card.dialog { store.dialogShowing(d, on: address) }
+            } else { card.readFailed() }
             try? await Task.sleep(for: .seconds(1.5))
         }
     }
 
-    private func choose(_ key: String) {
-        sent = key
+    private func choose(_ key: String, in shown: AgentDialog) {
+        guard let tap = card.tapped(key, on: shown, request: store.terminals[address]?.statusMessage ?? "") else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         Task {
-            do { try await store.keys(address, [key]) }
-            catch {
-                sent = nil
-                store.toast("Not sent", body: error.localizedDescription, level: "error")
+            #if DEBUG
+            store.demoBeforeAnswer()
+            #endif
+            let screen = try? await store.read(address, lines: 0)
+            guard let key = card.checked(tap, screen: screen, record: store.terminals[address]),
+                  store.answer(shown, with: key, on: address) else {
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                return
             }
         }
     }
+}
 
-    /// The bottom-most run of "❯ 1. Yes" / "  2. No" lines, and the text above it.
-    static func parse(_ screen: String) -> Dialog? {
-        let lines = screen.components(separatedBy: "\n").map { l in
-            l.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "│┃|"))
-                .trimmingCharacters(in: .whitespaces)
-        }
-        let rx = /^(?:[❯›>]\s*)?(\d)[.)]\s+(.+)$/
-        var options: [(String, String)] = []
-        var firstOption = -1
-        for i in stride(from: lines.count - 1, through: 0, by: -1) {
-            if let m = lines[i].wholeMatch(of: rx) {
-                options.insert((String(m.1), String(m.2)), at: 0); firstOption = i
-            } else if !options.isEmpty, !lines[i].isEmpty {
-                break
+/// As tall as its content up to `maxHeight`; past that it scrolls, with a line
+/// under it that says "More below" for as long as anything is hidden there.
+private struct CappedScroll<Content: View>: View {
+    let maxHeight: CGFloat
+    let name: String
+    @ViewBuilder let content: Content
+    private struct Fit: Equatable { var scrolls = false; var more = false }
+    @State private var fit = Fit()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView(.vertical) { content }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicatorsFlash(onAppear: true)
+                .onScrollGeometryChange(for: Fit.self) { g in
+                    Fit(scrolls: g.contentSize.height > g.containerSize.height + 1,
+                        more: g.contentSize.height > g.visibleRect.maxY + 4)
+                } action: { _, f in fit = f }
+                .frame(maxHeight: maxHeight)
+                .fixedSize(horizontal: false, vertical: true)
+            // Stays in place at the end, so nothing under it moves while you scroll.
+            if fit.scrolls {
+                Label(fit.more ? "More below" : "End", systemImage: fit.more ? "chevron.down" : "checkmark")
+                    .font(HF.ui(12, .semibold))
+                    .foregroundStyle(fit.more ? HC.blocked : HC.dim)
+                    .frame(maxWidth: .infinity).padding(.vertical, 5)
+                    .overlay(alignment: .top) { HC.border.frame(height: 1) }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("\(name)-\(fit.more ? "more" : "end")")
             }
         }
-        guard !options.isEmpty, firstOption > 0 else { return nil }
-        var question: [String] = []
-        var i = firstOption - 1
-        while i >= 0, question.count < 3 {
-            let l = lines[i]
-            if l.isEmpty || l.allSatisfy({ "─━═-╭╮╰╯".contains($0) }) { if !question.isEmpty { break } } else { question.insert(l, at: 0) }
-            i -= 1
-        }
-        return Dialog(question: question.joined(separator: " "), options: options)
     }
 }
 
@@ -572,44 +691,56 @@ private struct BlockedCard: View {
 private struct ChatComposer: View {
     let address: String
     let working: Bool
+    /// The agent has a dialog up: the core refuses text, so don't offer to send any.
+    let waiting: Bool
     @Environment(AppStore.self) private var store
-    @State private var draft = ""
-    @State private var sending = false
     @FocusState private var focused: Bool
 
     var body: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Message \(store.displayName(of: address))", text: $draft, axis: .vertical)
-                    .font(HF.ui(15.5))
-                    .lineLimit(1...6)
-                    .focused($focused)
-                    .accessibilityIdentifier("composer")
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
-                if working && draft.isEmpty {
-                    Button(action: stop) {
-                        Image(systemName: "stop.fill").font(.system(size: 15, weight: .bold)).frame(width: 46, height: 46)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(HC.blocked)
-                    .contentShape(.circle)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .accessibilityLabel("Stop")
-                } else {
-                    Button(action: send) {
-                        Group {
-                            if sending { ProgressView().tint(HC.accentFg) }
-                            else { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)) }
+        let draft = store.draft(for: address), sending = store.isSendingDraft(for: address)
+        VStack(spacing: 6) {
+            if waiting {
+                Text("Answer the question before sending a message.")
+                    .font(HF.ui(12.5)).foregroundStyle(HC.muted)
+                    .accessibilityIdentifier("composer-reason")
+            }
+            GlassEffectContainer(spacing: 8) {
+                HStack(alignment: .bottom, spacing: 8) {
+                    TextField("Message \(store.displayName(of: address))", text: Binding { store.draft(for: address) } set: { store.setDraft($0, for: address) },
+                              axis: .vertical)
+                        .font(HF.ui(15.5))
+                        .lineLimit(1...6)
+                        .focused($focused)
+                        .accessibilityIdentifier("composer")
+                        .padding(.horizontal, 16).padding(.vertical, 12)
+                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
+                        .disabled(waiting)
+                        .opacity(waiting ? 0.55 : 1)
+                    if working && draft.isEmpty {
+                        Button(action: stop) {
+                            Image(systemName: "stop.fill").font(.system(size: 15, weight: .bold)).frame(width: 46, height: 46)
                         }
-                        .frame(width: 46, height: 46)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(HC.blocked)
+                        .contentShape(.circle)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .accessibilityLabel("Stop")
+                    } else {
+                        Button(action: send) {
+                            Group {
+                                if sending { ProgressView().tint(HC.accentFg) }
+                                else { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)) }
+                            }
+                            .frame(width: 46, height: 46)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(HC.accentFg)
+                        .contentShape(.circle)
+                        .glassEffect(.regular.tint(HC.accent.opacity(waiting ? 0.25 : 1)).interactive(), in: .circle)
+                        .disabled(waiting || sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .opacity(waiting ? 0.4 : 1)
+                        .accessibilityLabel("Send")
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(HC.accentFg)
-                    .contentShape(.circle)
-                    .glassEffect(.regular.tint(HC.accent).interactive(), in: .circle)
-                    .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityLabel("Send")
                 }
             }
         }
@@ -617,26 +748,15 @@ private struct ChatComposer: View {
         .onAppear {
             #if DEBUG
             // UI tests: a ready draft, so Send can be tapped with no keyboard up.
-            if let d = ProcessInfo.processInfo.environment["HERDR_DEBUG_DRAFT"], draft.isEmpty { draft = d }
+            if let d = ProcessInfo.processInfo.environment["HERDR_DEBUG_DRAFT"], !store.hasDraft(for: address) {
+                store.setDraft(d, for: address)
+            }
             #endif
         }
     }
 
     private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending else { return }
-        sending = true
-        Task {
-            do {
-                try await store.send(address, text: text)
-                if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            } catch {
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
-                store.toast("Not sent", body: "\(error.localizedDescription). Your text is still in the box.", level: "error")
-            }
-            sending = false
-        }
+        if !waiting { store.submitDraft(address) }
     }
 
     /// Claude Code stops its turn on Esc.

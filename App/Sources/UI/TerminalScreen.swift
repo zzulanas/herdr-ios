@@ -191,8 +191,6 @@ private struct TerminalBottomBar: View {
     let address: String
     @Environment(AppStore.self) private var store
     @State private var composing = false
-    @State private var draft = ""
-    @State private var sending = false
     @State private var confirmInterrupt = false
     @FocusState private var composeFocused: Bool
 
@@ -201,14 +199,20 @@ private struct TerminalBottomBar: View {
         let isAgent = rec?.statusWord != nil || (ProgramCatalog.info(store.programKey(of: address))?.isAgent ?? false)
         let attention = store.attention(of: address)
         let blocked = attention == .blocked
+        let waiting = AgentSend.isWaitingOnChoice(rec?.statusWord)
         GlassEffectContainer(spacing: 8) {
-            Group {
+            VStack(spacing: 6) {
+                if composing, waiting {
+                    hint("Answer the question before sending a message.", id: "composer-reason")
+                } else if AgentSend.typedWordsCanApprove(rec) {
+                    hint("Press the option's number. Typing 'no' can approve it.", id: "keyboard-hint")
+                }
                 if composing {
-                    composeBar(isAgent: isAgent)
+                    composeBar(isAgent: isAgent, waiting: waiting)
                 } else if controller.keyboardVisible {
                     KeyBar(controller: controller)
                 } else {
-                    actions(isAgent: isAgent, blocked: blocked, working: attention == .working)
+                    actions(isAgent: isAgent, blocked: blocked, waiting: waiting, working: attention == .working)
                 }
             }
             .padding(.horizontal, 10)
@@ -226,22 +230,32 @@ private struct TerminalBottomBar: View {
         .animation(.smooth(duration: 0.25), value: controller.keyboardVisible)
     }
 
+    private func hint(_ s: String, id: String) -> some View {
+        Text(s).font(HF.ui(12.5)).foregroundStyle(HC.muted)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier(id)
+    }
+
     // Keyboard hidden: big friendly actions. Interrupt sits on the far left,
     // away from Enter, and asks first (it's also in the … menu).
-    private func actions(isAgent: Bool, blocked: Bool, working: Bool) -> some View {
+    private func actions(isAgent: Bool, blocked: Bool, waiting: Bool, working: Bool) -> some View {
         HStack(spacing: 8) {
-            glassIcon("keyboard", label: "Show keyboard") { controller.showKeyboard() }
+            if !(isAgent && waiting) { glassIcon("keyboard", label: "Show keyboard") { controller.showKeyboard() } }
             if working {
                 glassIcon("stop.fill", label: "Interrupt", tint: HC.blocked) { confirmInterrupt = true }
             }
             if isAgent {
+                // A dialog refuses messages, so its answer is typed on the live screen, key by key.
                 Button {
+                    if waiting { controller.showKeyboard(); return }
                     composing = true
                     composeFocused = true
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "text.bubble")
-                        Text(blocked ? "Reply" : "Send prompt").lineLimit(1)
+                        Image(systemName: waiting ? "keyboard" : "text.bubble")
+                        Text(waiting ? "Use keyboard" : blocked ? "Reply" : "Send prompt")
+                            .lineLimit(1).minimumScaleFactor(0.8)
                         Spacer(minLength: 0)
                     }
                     .font(HF.ui(15, .medium))
@@ -280,13 +294,15 @@ private struct TerminalBottomBar: View {
         Task { do { try await store.interrupt(address) } catch { controller.send([0x03]) } }
     }
 
-    private func composeBar(isAgent: Bool) -> some View {
-        HStack(spacing: 8) {
+    private func composeBar(isAgent: Bool, waiting: Bool) -> some View {
+        let draft = Binding { store.draft(for: address) } set: { store.setDraft($0, for: address) }
+        return HStack(spacing: 8) {
             glassIcon("xmark", label: "Close") { composing = false; composeFocused = false }
-            TextField(isAgent ? "Message \(store.displayName(of: address))" : "Command", text: $draft, axis: .vertical)
+            TextField(isAgent ? "Message \(store.displayName(of: address))" : "Command", text: draft, axis: .vertical)
                 .font(HF.ui(15.5))
                 .lineLimit(1...5)
                 .focused($composeFocused)
+                .accessibilityIdentifier("terminal-composer")
                 .textInputAutocapitalization(.sentences)
                 .submitLabel(.send)
                 .onSubmit(submit)
@@ -299,34 +315,18 @@ private struct TerminalBottomBar: View {
             .buttonStyle(.plain)
             .foregroundStyle(HC.accentFg)
             .contentShape(.circle)
-            .glassEffect(.regular.tint(HC.accent).interactive(), in: .circle)
-            .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .glassEffect(.regular.tint(HC.accent.opacity(waiting ? 0.25 : 1)).interactive(), in: .circle)
+            .opacity(waiting ? 0.4 : 1)
+            .disabled(waiting || store.isSendingDraft(for: address) || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityLabel("Send")
+            .accessibilityIdentifier("terminal-send")   // the keyboard has a "Send" too
         }
     }
 
-    /// Keeps the draft until the text is delivered; on failure it stays in the
-    /// field and a toast says so (the phone may be reconnecting).
     private func submit() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending else { return }
-        let isAgent = store.terminals[address]?.statusWord != nil
-        sending = true
-        Task {
-            var sent = false
-            if isAgent, (try? await store.send(address, text: text)) != nil { sent = true }
-            if !sent, controller.phase == .live {
-                controller.send(text); controller.send([0x0d]); sent = true
-            }
-            sending = false
-            if sent {
-                if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            } else {
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
-                store.toast("Not sent", body: "Not connected to \(store.machineTitle). Your text is still in the box.", level: "error")
-            }
-        }
+        // The return key gets here too.
+        guard !AgentSend.isWaitingOnChoice(store.terminals[address]?.statusWord) else { return }
+        store.submitDraft(address, streamLive: controller.phase == .live) { controller.send($0) }
     }
 
     private func glassIcon(_ symbol: String, label: String, tint: Color? = nil, _ action: @escaping () -> Void) -> some View {

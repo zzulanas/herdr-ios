@@ -277,6 +277,26 @@ extension AppStore {
         machines.first(where: { $0.id == activeMachineID }) ?? machines.first
     }
 
+    /// Haptic and toast for a finished send from a composer, which kept its draft unless it was sent.
+    func report(_ outcome: AgentSend.Outcome, sendingTo address: String) {
+        let (title, body): (String, String)
+        switch outcome {
+        case .sent:
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return
+        case .waitingOnChoice:
+            (title, body) = ("Not sent", "\(displayName(of: address)) is waiting on a choice. Answer that first; your text is still in the box.")
+        case .notConnected:
+            (title, body) = ("Not sent", "Not connected to \(machineTitle). Your text is still in the box.")
+        case .maybeSent:
+            (title, body) = ("May have been sent", "No answer from \(machineTitle). Check before sending again; your text is still in the box.")
+        case .notSent(let why):
+            (title, body) = ("Not sent", "\(why). Your text is still in the box.")
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        toast(title, body: body, level: "error")
+    }
+
     /// Program key for a terminal: the store's answer, else a local guess from argv.
     func programKey(of address: String) -> String? {
         if let p = programName(of: address) { return p }

@@ -1,0 +1,50 @@
+
+❯ Use the AskUserQuestion tool to ask me one
+  single-select question, header 'Release',
+  question 'How should we roll out the new
+  checkout page, given that the old one
+  still has to work for saved carts?', with
+  exactly these three option labels, word
+  for word, and descriptions: label 'Ship it
+  to everyone at once and keep the old page
+  behind a hidden link for one more
+  release' description 'Simplest, but a
+  mistake reaches every visitor'; label
+  'Ship it to one in ten visitors first,
+  then widen the share each day while errors
+  stay low' description 'Slower, and both
+  pages must work side by side for about two
+  weeks'; label 'Wait' description 'Do
+  nothing yet'. Nothing else.
+
+⏺ Answered Claude's questions:
+  ⎿  · How should we roll out the new
+     checkout page, given that the old one
+     still has to work for saved carts? → no
+
+⏺ You answered "no", so I haven't picked any
+  of the three rollout options or done
+  anything else. If you meant none of them
+  fit, tell me what you'd like instead.
+
+✻ Cogitated for 3s · done 12:03 AM
+
+❯ Use the AskUserQuestion tool once with two
+  single-select questions. First: header
+  'Color', question 'Which accent color?',
+  options Blue (Calm), Orange (Loud).
+  Second: header 'Font', question 'Which
+  font?', options Serif (Bookish), Sans
+  (Plain). Nothing else.
+
+─────────────────────────────────────────────
+  Ask  Color   Font   Submit
+
+  Which accent color?
+  ❯ 1. Blue
+       Calm
+    2. Orange
+       Loud
+    3. Type something else
+
+  enter to select · esc to cancel
