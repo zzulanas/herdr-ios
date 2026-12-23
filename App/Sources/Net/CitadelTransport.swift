@@ -29,6 +29,10 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
     func start(onBytes: @escaping @Sendable (Data) -> Void,
                onStderr: @escaping @Sendable (Data) -> Void,
                onClose: @escaping @Sendable (Error?) -> Void) async throws {
+        // The form checks this too; a machine saved by an older version may still have a bad port.
+        guard (1...65535).contains(port) else {
+            throw HerdrError(code: -1, kind: "unreachable", message: "Port \(port) isn't a valid port", hint: "use a number from 1 to 65535")
+        }
         let method: SSHAuthenticationMethod = switch auth {
         case .key(let k): .ed25519(username: user, privateKey: k)
         case .password(let p): .passwordBased(username: user, password: p)
@@ -40,7 +44,7 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
                 hostKeyValidator: .custom(HostKeys.Validator(host: host, port: port)),
                 reconnect: .never, connectTimeout: .seconds(12))
         } catch {
-            throw Self.friendly(error, host: host, user: user)
+            throw Self.friendly(error, host: host, port: port, user: user)
         }
         let isClosed: Bool = lock.withLock {
             self.client = client; self.onClose = onClose; return closed
@@ -106,18 +110,21 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
     }
 
     /// SSH failures in words a person can act on.
-    static func friendly(_ error: Error, host: String, user: String) -> Error {
+    static func friendly(_ error: Error, host: String, port: Int, user: String) -> Error {
         if error is HostKeys.Mismatch { return error }
         if let e = error as? SSHClientError, case .allAuthenticationOptionsFailed = e {
             return HerdrError(code: -1, kind: "auth", message: "\(host) didn't accept the login for \(user)",
                               hint: "add this app's public key to ~/.ssh/authorized_keys, or use a password")
         }
         let text = String(describing: error)
+        if text.contains("UnknownHost") {
+            return HerdrError(code: -1, kind: "unreachable", message: "Couldn't find \(host)", hint: "check the spelling, and that Tailscale is connected if it's a Tailscale name")
+        }
         if text.contains("connectTimeout") || text.contains("timeout") || text.contains("Timeout") {
             return HerdrError(code: -1, kind: "unreachable", message: "Couldn't reach \(host)", hint: "is Tailscale connected?")
         }
         if text.contains("connectionRefused") || text.contains("Connection refused") {
-            return HerdrError(code: -1, kind: "unreachable", message: "\(host) refused the SSH connection", hint: "is sshd running on port 22?")
+            return HerdrError(code: -1, kind: "unreachable", message: "\(host) refused the SSH connection", hint: "is sshd running on port \(port)?")
         }
         if text.contains("NIOConnectionError") || text.contains("unreachable") || text.contains("resolve") {
             return HerdrError(code: -1, kind: "unreachable", message: "Couldn't reach \(host)", hint: "check the address and your network")

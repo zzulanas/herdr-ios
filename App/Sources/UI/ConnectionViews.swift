@@ -40,6 +40,7 @@ struct MachineForm: View {
     var isFirstRun = false
     @State private var password = ""
     @State private var portText = ""
+    @State private var badPort = false
     @State private var copied: String?
 
     var body: some View {
@@ -72,6 +73,12 @@ struct MachineForm: View {
 
             if !machine.usePassword { keySection }
 
+            if badPort {
+                Label("Port must be a number from 1 to 65535.", systemImage: "exclamationmark.triangle.fill")
+                    .font(HF.ui(14)).foregroundStyle(HC.blocked)
+                    .padding(.top, 18).padding(.horizontal, 6)
+            }
+
             Button(action: connect) {
                 Text(isFirstRun ? "Connect" : "Save and connect")
                     .font(HF.ui(16.5, .semibold))
@@ -84,6 +91,7 @@ struct MachineForm: View {
             .padding(.top, 22)
         }
         .onAppear { portText = String(machine.port) }
+        .onChange(of: portText) { badPort = false }
     }
 
     @ViewBuilder private var keySection: some View {
@@ -137,11 +145,13 @@ struct MachineForm: View {
     }
 
     private func connect() {
+        let port = portText.trimmingCharacters(in: .whitespaces)
+        guard let number = port.isEmpty ? 22 : Int(port), (1...65535).contains(number) else { badPort = true; return }
         var m = machine
         m.host = m.host.trimmingCharacters(in: .whitespaces)
         m.user = m.user.trimmingCharacters(in: .whitespaces)
         if m.label.trimmingCharacters(in: .whitespaces).isEmpty { m.label = m.host }
-        m.port = Int(portText) ?? 22
+        m.port = number
         store.saveMachine(m, password: m.usePassword && !password.isEmpty ? password : nil)
         store.connect(to: m)
         dismiss()

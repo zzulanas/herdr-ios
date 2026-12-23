@@ -62,6 +62,73 @@ final class SetupTests: XCTestCase {
         XCTAssertTrue(install.exists, "the setup sheet closed itself")
         XCTAssertFalse(install.isEnabled, "Install enabled without a key")
     }
+
+    // MARK: Failed connections
+
+    /// The bug: with a connection that fails at once, the sheet stayed up over the new failure.
+    func testSaveAndConnectShowsTheNewFailure() {
+        let app = launch(host: "127.0.0.1")
+        let edit = app.buttons["Edit machine"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 15), "no failure screen")
+        XCTAssertTrue(text(app, containing: "127.0.0.1 refused").exists)
+        shot(app, "connect-failed")
+        for port in ["11", "13"] {   // it must work every time, not once
+            edit.tap()
+            XCTAssertTrue(field(app, "22").waitForExistence(timeout: 5))
+            replace(field(app, "22"), with: port)
+            app.buttons["Save and connect"].tap()
+            sleep(3)
+            shot(app, "connect-failed-again-\(port)")
+            XCTAssertFalse(app.buttons["Save and connect"].exists, "the sheet is still up")
+            XCTAssertTrue(edit.isHittable, "the failure screen isn't showing")
+            XCTAssertTrue(text(app, containing: "port \(port)").exists, "the error doesn't name port \(port)")
+        }
+    }
+
+    /// The same form opened from Settings, over a live session.
+    func testSaveAndConnectFromSettings() {
+        let app = launchSettings()
+        for port in ["11", "13"] {   // the first save makes the demo session a real one; the second replaces it
+            XCTAssertTrue(app.staticTexts["Machines"].waitForExistence(timeout: 10), "Settings isn't open")
+            text(app, containing: "dev@").tap()   // the machine's row
+            XCTAssertTrue(field(app, "22").waitForExistence(timeout: 5))
+            replace(field(app, "100.x.y.z or my-box.local"), with: "127.0.0.1")
+            replace(field(app, "22"), with: port)
+            app.buttons["Save and connect"].tap()
+            sleep(3)
+            shot(app, "settings-reconnect-\(port)")
+            XCTAssertFalse(app.buttons["Save and connect"].exists, "the sheet is still up")
+        }
+        XCTAssertTrue(app.buttons["Edit machine"].isHittable, "the failure screen isn't showing")
+        XCTAssertTrue(text(app, containing: "port 13").exists)
+    }
+
+    func testBadPortIsCaughtInTheForm() {
+        let app = launch(host: nil)
+        let host = field(app, "100.x.y.z or my-box.local")
+        XCTAssertTrue(host.waitForExistence(timeout: 10), "no onboarding")
+        host.tap(); host.typeText("127.0.0.1")
+        let user = field(app, "username")
+        user.tap(); user.typeText("dev")
+        for bad in ["70000", "0"] {
+            replace(field(app, "22"), with: bad)
+            app.swipeUp()
+            app.buttons["Connect"].tap()
+            sleep(1)
+            shot(app, "bad-port-\(bad)")
+            XCTAssertTrue(text(app, containing: "1 to 65535").exists, "no port message for \(bad)")
+            XCTAssertFalse(app.buttons["Edit machine"].exists, "it tried to connect")
+            app.swipeDown()
+        }
+    }
+
+    func testUnknownHostIsPlain() {
+        let app = launch(host: "my-box.invalid", port: 22)
+        XCTAssertTrue(app.buttons["Edit machine"].waitForExistence(timeout: 30), "no failure screen")
+        shot(app, "unknown-host")
+        XCTAssertTrue(text(app, containing: "Couldn't find my-box.invalid").exists)
+        XCTAssertFalse(text(app, containing: "SocketAddressError").exists, "raw error shown")
+    }
 }
 
 // MARK: Shared by the demo tests
