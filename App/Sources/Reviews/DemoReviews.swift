@@ -12,7 +12,7 @@ import HerdrKit
 /// HERDR_DEMO_ANSWER picks how answering goes: "elsewhere" (another phone is a moment faster), "dialog" (the core
 /// refuses the first message: the agent has a dialog up), "no-reply" (to the message), "save-no-reply" (to the first
 /// save, which did work), "later" (another agent runs in the terminal now), "no-status" (the agent reports none), "slow". Unset: it works.
-/// HERDR_DEMO_ANSWER_LOG: a file on the Mac that gets a line of JSON for each answer saved and message typed.
+/// HERDR_DEMO_ANSWER_LOG: a file on the Mac that gets a line of JSON for each call to save an answer, answer saved and message typed.
 enum DemoReviews {
     private static let mode = ProcessInfo.processInfo.environment["HERDR_DEMO_REVIEWS"] ?? ""
     static let reachable = mode != "unloaded"
@@ -110,6 +110,7 @@ enum DemoReviews {
         let card = argv[4]
         guard let input else { return there(card) ?? json(["k": "none"]) }
         calls += 1
+        log("save", String(decoding: input, as: UTF8.self))
         if answering == "elsewhere" { saved[card] = Data(#"{"verdict": "comment", "text": "Looks good, but wait for Monday.", "at": \#(Int(started.timeIntervalSince1970) - 120)}"#.utf8) }
         let earlier = there(card)
         if earlier == nil {

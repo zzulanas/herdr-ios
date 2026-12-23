@@ -286,6 +286,7 @@ final class ReviewTests: XCTestCase {
         saveShot(app, "answer-saving", in: self)
         XCTAssertTrue(text(app, "The agent has been told").waitForExistence(timeout: 15))
         sleep(1)
+        XCTAssertEqual(reached("save").count, 1, "the second tap was sent too")
         XCTAssertEqual(reached("saved").count, 1)
         XCTAssertEqual(reached("typed").count, 1)
     }
