@@ -239,7 +239,7 @@ extension ChatModel {
         ]
         // HERDR_DEMO_AGENT_MESSAGE=1: the latest prompt came from another agent.
         if ProcessInfo.processInfo.environment["HERDR_DEMO_AGENT_MESSAGE"] == "1" {
-            entries += [.user("<hc from=\"t30 docs\">\nThe **time slider** page is written. Which name should it use: `range` or `period`?\n</hc>", now.addingTimeInterval(-40)),
+            entries += [.user("<pasted_content id=\"ab12\">\n<hc from=\"t30 docs\">\nThe **time slider** page is written. Which name should it use: `range` or `period`?\n</hc>\n</pasted_content id=\"ab12\">\nWhatever the URL says.", now.addingTimeInterval(-40)),
                         .text("`range`, as in the URL.")]
         }
         rebuild()

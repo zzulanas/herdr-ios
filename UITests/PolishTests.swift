@@ -182,7 +182,8 @@ final class PolishTests: XCTestCase {
     func testAnotherAgentsMessageSaysWhoSentIt() {
         launch(open: "t14", ["HERDR_DEMO_AGENT_MESSAGE": "1"])
         XCTAssertTrue(app.staticTexts["From t30 docs"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '<hc'")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '<hc' OR label CONTAINS 'pasted_content'")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["Whatever the URL says."].exists, "the person's own words are gone")
         saveShot(app, "agent-message", in: self)
     }
 }

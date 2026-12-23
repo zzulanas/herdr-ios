@@ -36,7 +36,7 @@ public enum ChatStep: Identifiable, Equatable, Sendable {
 
 /// One prompt and everything the agent did in answer.
 public struct ChatTurn: Identifiable, Equatable, Sendable {
-    public enum Prompt: Equatable, Sendable { case user(String), agents([AgentMessage]), note(String), command(String) }
+    public enum Prompt: Equatable, Sendable { case user(String), mixed([PromptPart]), note(String), command(String) }
     public var id: Int
     public var prompt: Prompt?
     public var compacted = false
@@ -70,8 +70,8 @@ public enum ChatFold {
         for e in entries {
             switch e {
             case .user(let s, let at):
-                let sent = AgentMessage.parse(s)
-                out.append(ChatTurn(id: next(), prompt: sent.isEmpty ? .user(s) : .agents(sent), startedAt: at))
+                let parts = PromptPart.parse(s)
+                out.append(ChatTurn(id: next(), prompt: parts.isEmpty ? .user(s) : .mixed(parts), startedAt: at))
             case .note(let s): out.append(ChatTurn(id: next(), prompt: .note(s)))
             case .command(let s): out.append(ChatTurn(id: next(), prompt: .command(s)))
             case .compact:

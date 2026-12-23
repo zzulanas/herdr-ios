@@ -141,8 +141,13 @@ private struct TurnView: View {
             }
             switch turn.prompt {
             case .user(let s): UserBubble(text: s)
-            case .agents(let messages):
-                ForEach(Array(messages.enumerated()), id: \.offset) { _, m in AgentBubble(message: m) }
+            case .mixed(let parts):
+                ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                    switch part {
+                    case .person(let s): UserBubble(text: s)
+                    case .agent(let m): AgentBubble(message: m)
+                    }
+                }
             case .note(let s): Chip(symbol: "bell", text: s)
             case .command(let s): Chip(symbol: "command", text: s, mono: true)
             case nil: EmptyView()
