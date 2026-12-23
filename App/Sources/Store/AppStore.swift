@@ -70,6 +70,12 @@ final class AppStore {
         var duration: Double? = nil
     }
     var toasts: [Toast] = []
+    /// Unsent text per terminal, shared by Chat's and Terminal's composers so that it
+    /// survives switching between them. In memory only.
+    private var drafts: [String: String] = [:]
+    private var sendingDrafts: Set<String> = []
+    private func draftKey(_ address: String) -> String { "\(activeMachineID?.uuidString ?? "")/\(address)" }
+
     /// A terminal the UI should open (tapped alert); the navigator clears it.
     var pendingOpen: String?
 
@@ -431,6 +437,44 @@ final class AppStore {
         #endif
         _ = try await connectedClient().call("terminal.send", ["terminal": .string(address), "text": .string(text)], timeout: 15)
     }
+
+    func draft(for address: String) -> String { drafts[draftKey(address)] ?? "" }
+    func hasDraft(for address: String) -> Bool { drafts[draftKey(address)] != nil }
+    func setDraft(_ text: String, for address: String) { drafts[draftKey(address)] = text }
+    func isSendingDraft(for address: String) -> Bool { sendingDrafts.contains(draftKey(address)) }
+
+    /// Sends a terminal's draft. The one path for both composers: `AgentSend` picks how, and
+    /// only a confirmed send clears the text.
+    /// - Parameters:
+    ///   - streamLive: the terminal's own stream is attached (Terminal only).
+    ///   - type: types bytes into that stream; used for plain terminals only, never an agent.
+    func submitDraft(_ address: String, streamLive: Bool = false, type: ([UInt8]) -> Void = { _ in }) {
+        let key = draftKey(address)
+        let text = draft(for: address).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !sendingDrafts.contains(key) else { return }
+        func finish(_ outcome: AgentSend.Outcome) {
+            if !outcome.keepsDraft, drafts[key]?.trimmingCharacters(in: .whitespacesAndNewlines) == text { drafts[key] = "" }
+            report(outcome, sendingTo: address)
+        }
+        let program = ProgramCatalog.info(programKey(of: address))?.isAgent ?? false
+        let route = AgentSend.route(record: terminals[address], agentProgram: program,
+                                    connected: phase == .connected, streamLive: streamLive)
+        switch route {
+        case .refuse(let why): finish(why)
+        case .raw:
+            if let bytes = AgentSend.typed(text, via: route) { type(bytes) }
+            finish(.sent)
+        case .agent:
+            sendingDrafts.insert(key)
+            Task {
+                var failure: Error?
+                do { try await send(address, text: text) } catch { failure = error }
+                sendingDrafts.remove(key)
+                finish(AgentSend.outcome(of: failure))
+            }
+        }
+    }
+
     func keys(_ address: String, _ keys: [String]) async throws {
         #if DEBUG
         if Self.isDemo { demoKeys(address, keys); return }
@@ -477,7 +521,7 @@ final class AppStore {
 
     private func connectedClient() throws -> HerdrClient {
         guard let client, phase == .connected || client.isConnected else {
-            throw HerdrError(code: -1, kind: "lost", message: "Not connected", hint: "reconnecting to the machine")
+            throw HerdrError.notConnected
         }
         return client
     }

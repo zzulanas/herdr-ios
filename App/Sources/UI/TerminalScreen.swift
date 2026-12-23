@@ -191,8 +191,6 @@ private struct TerminalBottomBar: View {
     let address: String
     @Environment(AppStore.self) private var store
     @State private var composing = false
-    @State private var draft = ""
-    @State private var sending = false
     @State private var confirmInterrupt = false
     @FocusState private var composeFocused: Bool
 
@@ -201,6 +199,7 @@ private struct TerminalBottomBar: View {
         let isAgent = rec?.statusWord != nil || (ProgramCatalog.info(store.programKey(of: address))?.isAgent ?? false)
         let attention = store.attention(of: address)
         let blocked = attention == .blocked
+        let waiting = AgentSend.isWaitingOnChoice(rec?.statusWord)
         GlassEffectContainer(spacing: 8) {
             Group {
                 if composing {
@@ -208,7 +207,7 @@ private struct TerminalBottomBar: View {
                 } else if controller.keyboardVisible {
                     KeyBar(controller: controller)
                 } else {
-                    actions(isAgent: isAgent, blocked: blocked, working: attention == .working)
+                    actions(isAgent: isAgent, blocked: blocked, waiting: waiting, working: attention == .working)
                 }
             }
             .padding(.horizontal, 10)
@@ -228,20 +227,23 @@ private struct TerminalBottomBar: View {
 
     // Keyboard hidden: big friendly actions. Interrupt sits on the far left,
     // away from Enter, and asks first (it's also in the … menu).
-    private func actions(isAgent: Bool, blocked: Bool, working: Bool) -> some View {
+    private func actions(isAgent: Bool, blocked: Bool, waiting: Bool, working: Bool) -> some View {
         HStack(spacing: 8) {
-            glassIcon("keyboard", label: "Show keyboard") { controller.showKeyboard() }
+            if !(isAgent && waiting) { glassIcon("keyboard", label: "Show keyboard") { controller.showKeyboard() } }
             if working {
                 glassIcon("stop.fill", label: "Interrupt", tint: HC.blocked) { confirmInterrupt = true }
             }
             if isAgent {
+                // A dialog refuses messages, so its answer is typed on the live screen, key by key.
                 Button {
+                    if waiting { controller.showKeyboard(); return }
                     composing = true
                     composeFocused = true
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "text.bubble")
-                        Text(blocked ? "Reply" : "Send prompt").lineLimit(1)
+                        Image(systemName: waiting ? "keyboard" : "text.bubble")
+                        Text(waiting ? "Type answer" : blocked ? "Reply" : "Send prompt")
+                            .lineLimit(1).minimumScaleFactor(0.8)
                         Spacer(minLength: 0)
                     }
                     .font(HF.ui(15, .medium))
@@ -281,9 +283,10 @@ private struct TerminalBottomBar: View {
     }
 
     private func composeBar(isAgent: Bool) -> some View {
-        HStack(spacing: 8) {
+        let draft = Binding { store.draft(for: address) } set: { store.setDraft($0, for: address) }
+        return HStack(spacing: 8) {
             glassIcon("xmark", label: "Close") { composing = false; composeFocused = false }
-            TextField(isAgent ? "Message \(store.displayName(of: address))" : "Command", text: $draft, axis: .vertical)
+            TextField(isAgent ? "Message \(store.displayName(of: address))" : "Command", text: draft, axis: .vertical)
                 .font(HF.ui(15.5))
                 .lineLimit(1...5)
                 .focused($composeFocused)
@@ -300,38 +303,13 @@ private struct TerminalBottomBar: View {
             .foregroundStyle(HC.accentFg)
             .contentShape(.circle)
             .glassEffect(.regular.tint(HC.accent).interactive(), in: .circle)
-            .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(store.isSendingDraft(for: address) || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityLabel("Send")
         }
     }
 
-    /// Keeps the draft unless the text was delivered; a toast says why not.
-    /// `AgentSend` decides how: an agent only ever gets `terminal.send`.
     private func submit() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending else { return }
-        let program = ProgramCatalog.info(store.programKey(of: address))?.isAgent ?? false
-        let route = AgentSend.route(record: store.terminals[address], agentProgram: program,
-                                    connected: store.phase == .connected, streamLive: controller.phase == .live)
-        switch route {
-        case .refuse(let why): finish(why, text)
-        case .raw:
-            if let bytes = AgentSend.typed(text, via: route) { controller.send(bytes) }
-            finish(.sent, text)
-        case .agent:
-            sending = true
-            Task {
-                var failure: Error?
-                do { try await store.send(address, text: text) } catch { failure = error }
-                sending = false
-                finish(AgentSend.outcome(of: failure), text)
-            }
-        }
-    }
-
-    private func finish(_ outcome: AgentSend.Outcome, _ text: String) {
-        if !outcome.keepsDraft, draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
-        store.report(outcome, sendingTo: address)
+        store.submitDraft(address, streamLive: controller.phase == .live) { controller.send($0) }
     }
 
     private func glassIcon(_ symbol: String, label: String, tint: Color? = nil, _ action: @escaping () -> Void) -> some View {

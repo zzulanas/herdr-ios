@@ -121,12 +121,13 @@ extension AppStore {
     }
 
     /// The blocked agent's screen. HERDR_DEBUG_DIALOG picks what it shows: "question" (options
-    /// with descriptions), "checklist" (several choices, so no buttons), "unreadable" (no dialog the app can parse), "changes" (a different
+    /// with descriptions), "long" (a 15-line command), "checklist" (several choices, so no buttons), "unreadable" (no dialog the app can parse), "changes" (a different
     /// request replaces it just before the first tap is answered); default: approve a command.
     func demoRead(_ address: String) -> String {
         guard terminals[address]?.statusWord == "blocked" else { return "❯ \n" }
         switch ProcessInfo.processInfo.environment["HERDR_DEBUG_DIALOG"] {
         case "question": return DemoData.questionDialog
+        case "long": return DemoData.commandDialog(DemoData.longCommand)
         case "checklist": return DemoData.checklistDialog
         case "unreadable": return "Some screen the app can't read\n"
         default: return DemoData.commandDialog(Self.demoChanged ? DemoData.secondCommand : DemoData.firstCommand)
@@ -158,6 +159,7 @@ extension AppStore {
 
 enum DemoData {
     static let firstCommand = ("npm run test -- --runInBand", "Run the test suite")
+    static let longCommand = ((1...14).map { "npm run build:step\($0) &&" }.joined(separator: "\n ") + "\n rm -rf build dist", "Build every step, then clean up")
     static let secondCommand = ("rm -rf build dist", "Delete the build output")
 
     private static let rule = String(repeating: "─", count: 80), dashes = String(repeating: "╌", count: 80)

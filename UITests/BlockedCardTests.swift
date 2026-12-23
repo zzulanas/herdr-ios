@@ -20,6 +20,12 @@ final class BlockedCardTests: XCTestCase {
 
     private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
     private func option(_ n: Int) -> XCUIElement { app.buttons["dialog-option-\(n)"] }
+    /// A dialog that has just appeared can't be answered for a second.
+    private func answer(_ n: Int) {
+        let ready = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: option(n))
+        wait(for: [ready], timeout: 5)
+        option(n).tap()
+    }
     private var sentKeys: XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'keys: '")).firstMatch
     }
@@ -57,17 +63,51 @@ final class BlockedCardTests: XCTestCase {
         shot("blocked-question-dark")
     }
 
-    func testOpenTerminalFromTheCard() {
+    private var typeAnswer: XCUIElement { app.buttons["Type answer"] }
+
+    /// Chat → Terminal → Chat with text in the box: it's all still there.
+    func testOpenTerminalFromTheCardKeepsTheDraft() {
         // No mode argument: it would override the choice the app saves.
-        launch(dialog: "question", mode: nil)
+        let draft = "Use the staging database instead"
+        launch(dialog: "question", draft: draft, mode: nil)
         let chat = app.buttons["Chat"].firstMatch, open = app.buttons["Open Terminal"]
         XCTAssertTrue(chat.waitForExistence(timeout: 20))
         if !open.waitForExistence(timeout: 3) { chat.tap() }
         XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertEqual(el("composer").value as? String, draft)
         open.tap()
-        XCTAssertTrue(app.buttons["Reply"].waitForExistence(timeout: 5), "Terminal didn't open")
+        XCTAssertTrue(typeAnswer.waitForExistence(timeout: 5), "Terminal didn't open")
         chat.tap()   // the choice is remembered; leave Chat for the other tests
         XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertEqual(el("composer").value as? String, draft)
+    }
+
+    /// Typed text, and one box for both views; also after leaving the agent and coming back.
+    func testTypedDraftIsSharedAndSurvivesLeaving() {
+        app = XCUIApplication()
+        app.launchEnvironment["HERDR_DEMO"] = "1"
+        app.launchEnvironment["HERDR_DEBUG_OPEN"] = "t18"
+        app.launch()
+        let chat = app.buttons["Chat"].firstMatch, terminal = app.buttons["Terminal"].firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 20))
+        chat.tap()
+        let text = "Half a thought"
+        el("composer").tap()
+        el("composer").typeText(text)
+        terminal.tap()
+        app.buttons["Send prompt"].tap()
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue BEGINSWITH 'Message '")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, text)
+        chat.tap()
+        XCTAssertTrue(el("composer").waitForExistence(timeout: 5))
+        XCTAssertEqual(el("composer").value as? String, text)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'nvim'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(el("composer").waitForExistence(timeout: 5))
+        XCTAssertEqual(el("composer").value as? String, text)
     }
 
     func testMultiSelectShowsTextButNoButtons() {
@@ -82,7 +122,7 @@ final class BlockedCardTests: XCTestCase {
     func testTapSendsTheKeyOnce() {
         launch()
         XCTAssertTrue(option(1).waitForExistence(timeout: 20), "no options")
-        option(1).tap()
+        answer(1)
         XCTAssertTrue(sentKeys.waitForExistence(timeout: 5), "key not sent")
         XCTAssertEqual(sentKeys.label, "keys: 1")
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'keys: '")).count, 1)
@@ -93,18 +133,46 @@ final class BlockedCardTests: XCTestCase {
         launch(dialog: "changes", appearance: appearance)
         XCTAssertTrue(option(1).waitForExistence(timeout: 20), "no options")
         XCTAssertTrue(el("dialog-detail").label.contains("npm run test"))
-        option(1).tap()
+        answer(1)
         XCTAssertTrue(el("dialog-note").waitForExistence(timeout: 5), "the card doesn't say it changed")
         XCTAssertTrue(el("dialog-detail").label.contains("rm -rf build dist"), "card not refreshed: \(el("dialog-detail").label)")
         shot("changed-dialog-\(appearance)")
         XCTAssertFalse(sentKeys.waitForExistence(timeout: 3), "a key was sent to a different dialog")
         // Not stuck: the new request can be answered.
-        XCTAssertTrue(option(1).isEnabled)
-        option(1).tap()
+        answer(1)
         XCTAssertTrue(sentKeys.waitForExistence(timeout: 5), "can't answer the new dialog")
     }
     func testChangedDialogSendsNothingDark() { checkChangedDialog("dark") }
     func testChangedDialogSendsNothingLight() { checkChangedDialog("light") }
+
+    /// The first tap finds another dialog; the second lands on the same button and must not answer it.
+    func testDoubleTapOnAChangedDialogSendsNothing() {
+        launch(dialog: "changes")
+        XCTAssertTrue(option(1).waitForExistence(timeout: 20), "no options")
+        let ready = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: option(1))
+        wait(for: [ready], timeout: 5)
+        option(1).doubleTap()
+        XCTAssertTrue(el("dialog-note").waitForExistence(timeout: 5), "the card doesn't say it changed")
+        XCTAssertFalse(sentKeys.waitForExistence(timeout: 3), "a key was sent")
+        XCTAssertTrue(el("dialog-detail").label.contains("rm -rf build dist"))
+    }
+
+    func testLongCommandSaysThereIsMore() {
+        launch(dialog: "long")
+        XCTAssertTrue(option(1).waitForExistence(timeout: 20), "no options")
+        XCTAssertTrue(el("detail-more").waitForExistence(timeout: 5), "nothing says the command goes on")
+        XCTAssertTrue(el("detail-more").isHittable)
+        shot("long-command-dark")
+        for _ in 0..<6 where el("detail-more").exists { el("dialog-detail").swipeUp() }
+        XCTAssertTrue(el("detail-end").waitForExistence(timeout: 3), "never reaches the end")
+        shot("long-command-end-dark")
+    }
+
+    func testShortCommandHasNoCue() {
+        launch()
+        XCTAssertTrue(option(1).waitForExistence(timeout: 20), "no options")
+        XCTAssertFalse(el("detail-more").exists || el("detail-end").exists)
+    }
 
     func testUnreadableDialogOffersNoButtons() {
         launch(dialog: "unreadable")
@@ -124,7 +192,7 @@ final class BlockedCardTests: XCTestCase {
         XCTAssertEqual(el("composer").value as? String, draft)
         shot("disabled-composer-\(appearance)")
         // Answered: the draft is still there and can be sent.
-        option(1).tap()
+        answer(1)
         XCTAssertTrue(el("composer-reason").waitForNonExistence(timeout: 5))
         XCTAssertTrue(el("composer").isEnabled)
         XCTAssertEqual(el("composer").value as? String, draft)
@@ -132,19 +200,15 @@ final class BlockedCardTests: XCTestCase {
     func testComposerDisabledWhileBlockedDark() { checkComposer("dark") }
     func testComposerDisabledWhileBlockedLight() { checkComposer("light") }
 
-    /// Terminal: a reply to a blocked agent isn't typed; the draft stays.
-    func testTerminalReplyToBlockedAgentKeepsDraft() {
+    /// Terminal: a blocked agent gets no message box, which would refuse everything, but the keyboard.
+    func testTerminalOffersTheKeyboardWhileBlocked() {
         launch(mode: "terminal")
-        let reply = app.buttons["Reply"]
-        XCTAssertTrue(reply.waitForExistence(timeout: 20), "no Reply button")
-        reply.tap()
-        let field = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue BEGINSWITH 'Message '")).firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 5), "no compose field")
-        field.typeText("no")
-        app.buttons["Send"].tap()
-        let toast = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'waiting on a choice'")).firstMatch
-        XCTAssertTrue(toast.waitForExistence(timeout: 5), "nothing says why it wasn't sent")
-        XCTAssertEqual(field.value as? String, "no")
-        shot("terminal-reply-refused-dark")
+        XCTAssertTrue(typeAnswer.waitForExistence(timeout: 20), "no Type answer button")
+        XCTAssertFalse(app.buttons["Reply"].exists)
+        shot("terminal-blocked-dark")
+        typeAnswer.tap()
+        XCTAssertTrue(app.buttons["Hide keyboard"].waitForExistence(timeout: 5), "the keyboard didn't open")
+        XCTAssertFalse(app.buttons["Send"].exists, "a message box opened")
+        shot("terminal-type-answer-dark")
     }
 }
