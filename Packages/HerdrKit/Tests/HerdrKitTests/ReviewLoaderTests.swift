@@ -164,6 +164,8 @@ private final class Box: @unchecked Sendable {
         #expect(await image() == .cut)
         box.tamper = { argv, r in var r = r; if argv.contains("skip=1") { r.timedOut = true }; return r }
         #expect(await image() == .failed("the machine took too long"))
+        box.tamper = { _, _ in throw HerdrError(kind: "timeout", message: "machine.exec timed out after 25 s") }
+        #expect(await image() == .failed(ReviewLoadError.slow))
         box.tamper = { argv, r in if argv.contains("skip=1") { throw HerdrError.lost }; return r }
         #expect(await image() == .offline)
         // None of that was kept.
@@ -183,7 +185,13 @@ private final class Box: @unchecked Sendable {
         // For a list, a picture that fits in one piece will do; a bigger one isn't loaded for that.
         #expect(try await loader.listImage("after.png", at: place, link: box.link) == png)
         box.put(png(of: ReviewLoader.piece + 1), "big.png", card: place.card)
-        #expect(await error { try await loader.listImage("big.png", at: place, link: box.link) } == .tooBig)
+        #expect(try await loader.listImage("big.png", at: place, link: box.link) == nil)
+        let tried = box.calls.count
+        #expect(try await loader.listImage("big.png", at: place, link: box.link) == nil)
+        #expect(box.calls.count == tried, "fetched a piece of it again for the same list")
+        // Once it was opened, the list has it too.
+        _ = try await loader.image("big.png", at: place, link: box.link)
+        #expect(try await loader.listImage("big.png", at: place, link: box.link) != nil)
         box.put(png, "thumbs/big2.png.jpg", card: place.card)
         #expect(try await loader.listImage("big2.png", at: place, link: box.link) == png)
         #expect(try await loader.thumbnail(of: "big2.png", at: place, link: nil) == png)
@@ -248,6 +256,22 @@ private final class Box: @unchecked Sendable {
             cache.store(Data(count: 1), as: "card.json", core: core, card: id)
             #expect(cache.data("card.json", core: core, card: id) == nil)
         }
+    }
+
+    @Test func cardsOffTheListAndRemovedMachinesGo() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = ReviewCache(root: root), loader = loader()
+        for (core, card) in [("c", "one"), ("c", "two"), ("d", "one")] { cache.store(png, as: "a.png", core: core, card: card) }
+        func has(_ core: String, _ card: String) -> Bool { cache.data("a.png", core: core, card: card) != nil }
+        await loader.keep(only: ["two", "new"], core: "c")
+        #expect(!has("c", "one") && has("c", "two") && has("d", "one"))
+        await loader.keep(only: [], core: "..")
+        await loader.forget(core: "")
+        await loader.forget(core: "..")
+        #expect(has("c", "two") && has("d", "one"))
+        await loader.forget(core: "c")
+        #expect(!has("c", "two") && has("d", "one"))
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("c").path))
     }
 
     @Test func aDamagedCacheIsReadAgain() async throws {

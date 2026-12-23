@@ -8,11 +8,13 @@ public struct ReviewCache: Sendable {
 
     public init(root: URL, limit: Int = 100 * 1024 * 1024) { self.root = root; self.limit = limit }
 
+    // Core and card ids name folders, and neither comes from this app.
+    private func folder(_ core: String) -> URL? {
+        guard (1...100).contains(core.utf8.count), core.utf8.allSatisfy({ ReviewField.isAlphanumeric($0) || $0 == UInt8(ascii: "-") }) else { return nil }
+        return root.appendingPathComponent(core)
+    }
     private func folder(_ core: String, _ card: String) -> URL? {
-        // Both name folders, and neither comes from this app.
-        guard (1...100).contains(core.utf8.count), core.utf8.allSatisfy({ ReviewField.isAlphanumeric($0) || $0 == UInt8(ascii: "-") }),
-              ReviewCard.isID(card) else { return nil }
-        return root.appendingPathComponent(core).appendingPathComponent(card)
+        ReviewCard.isID(card) ? folder(core)?.appendingPathComponent(card) : nil
     }
 
     /// - Parameter file: `card.json`, an image's name from a checked card, or its thumbnail's.
@@ -44,6 +46,18 @@ public struct ReviewCache: Sendable {
     func remove(core: String, card: String) {
         guard let folder = folder(core, card) else { return }
         try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// Everything from one core.
+    func remove(core: String) {
+        guard let folder = folder(core) else { return }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// Drops the core's cards that aren't among `cards`.
+    func keep(only cards: Set<String>, core: String) {
+        guard let folder = folder(core) else { return }
+        for card in contents(folder) where !cards.contains(card.lastPathComponent) { try? FileManager.default.removeItem(at: card) }
     }
 
     private func touch(_ folder: URL) {

@@ -421,7 +421,7 @@ struct ChatMarkdown: View {
     static func styled(_ s: String, size: Double, weight: Font.Weight = .regular) -> Text {
         let key = "\(size)|\(weight)|\(s)"
         if let t = styledCache[key] { return t }
-        let a = ModMarkdown.inline(s)
+        let a = InlineText.capped(ModMarkdown.inline(s))
         var out = Text("")
         for run in a.runs {
             let piece = AttributedString(a[run.range])

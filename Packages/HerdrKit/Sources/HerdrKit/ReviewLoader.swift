@@ -15,6 +15,9 @@ public enum ReviewLoadError: Error, Equatable, Sendable {
     case unreadable(String)
     /// Anything else, with what was said about it. Worth another try.
     case failed(String)
+
+    /// Said when a call got no answer in time.
+    public static let slow = "no answer in time, the connection may be slow"
 }
 
 /// Runs a program on the machine that holds the cards. Always an argument list, never a shell line.
@@ -44,6 +47,8 @@ public actor ReviewLoader {
     private var homes: [String: String] = [:]
     /// Pictures known to have no thumbnail.
     private var plain: Set<String> = []
+    /// Pictures a list can't show, so it doesn't fetch a piece of them again each time it appears.
+    private var notForLists: Set<String> = []
 
     public init(cache: ReviewCache) { self.cache = cache }
 
@@ -74,6 +79,15 @@ public actor ReviewLoader {
     /// Drops a card and its pictures from this phone.
     public func forget(_ place: Place) { cache.remove(core: place.core, card: place.card) }
 
+    /// Everything of one core: its machine was removed from the app.
+    public func forget(core: String) {
+        cache.remove(core: core)
+        homes[core] = nil
+    }
+
+    /// Drops the core's cards that aren't among `cards` from this phone.
+    public func keep(only cards: Set<String>, core: String) { cache.keep(only: cards, core: core) }
+
     /// The small version of a picture; nil if the card has none, so the picture itself has to do.
     public func thumbnail(of image: String, at place: Place, link: ReviewLink?) async throws -> Data? {
         let file = ReviewCard.thumbnail(of: image), key = "\(place.core)/\(place.card)/\(image)"
@@ -81,7 +95,7 @@ public actor ReviewLoader {
         guard !plain.contains(key), let link else { return nil }
         return try await inTurn(.thumbnail) {
             if let data = cachedImage(file, place) { return data }
-            guard let data = try await pieces(of: file, at: place, limit: ReviewLimits.imageBytes, link), ReviewImage.isWhole(data) else {
+            guard let data = try await small(file, at: place, limit: ReviewLimits.imageBytes, link) else {
                 plain.insert(key)
                 return nil
             }
@@ -104,12 +118,17 @@ public actor ReviewLoader {
     }
 
     /// Something small to show in a list: the thumbnail, or the picture if it fits in one piece.
+    /// Nil: there is nothing small.
     public func listImage(_ image: String, at place: Place, link: ReviewLink?) async throws -> Data? {
         if let data = cachedImage(image, place) { return data }
         if let data = try await thumbnail(of: image, at: place, link: link) { return data }
-        guard let link else { return nil }
+        let key = "\(place.core)/\(place.card)/\(image)"
+        guard !notForLists.contains(key), let link else { return nil }
         return try await inTurn(.thumbnail) {
-            guard let data = try await pieces(of: image, at: place, limit: Self.piece - 1, link), ReviewImage.isWhole(data) else { return nil }
+            guard let data = try await small(image, at: place, limit: Self.piece - 1, link) else {
+                notForLists.insert(key)
+                return nil
+            }
             cache.store(data, as: image, core: place.core, card: place.card)
             return data
         }
@@ -172,6 +191,12 @@ public actor ReviewLoader {
         return data
     }
 
+    /// The whole picture, or nil if it's bigger than `limit`, damaged or not there.
+    private func small(_ file: String, at place: Place, limit: Int, _ link: ReviewLink) async throws -> Data? {
+        do { return try await pieces(of: file, at: place, limit: limit, link).flatMap { ReviewImage.isWhole($0) ? $0 : nil } }
+        catch ReviewLoadError.tooBig { return nil }
+    }
+
     private func exists(_ path: String, _ link: ReviewLink) async throws -> Bool {
         let code = try await run(["test", "-e", path], link).code
         guard code == 0 || code == 1 else { throw ReviewLoadError.failed("the machine can't look for the card") }
@@ -187,7 +212,7 @@ public actor ReviewLoader {
         } catch let e as HerdrError {
             if Task.isCancelled { throw CancellationError() }
             if ["not_connected", "lost", "closed"].contains(e.kind ?? "") { throw ReviewLoadError.offline }
-            throw ReviewLoadError.failed(e.message)
+            throw ReviewLoadError.failed(e.kind == "timeout" ? ReviewLoadError.slow : e.message)
         }
     }
 
