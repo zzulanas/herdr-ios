@@ -18,8 +18,8 @@ struct TerminalScreen: View {
 
     var body: some View {
         TerminalHost(controller: controller)
-            .background(Color(uiColor: .herdr("background")))
-            .ignoresSafeArea(.container, edges: .horizontal)
+            // Only the background runs under the camera cutout, not the text.
+            .background(Color(uiColor: .herdr("background")), ignoresSafeAreaEdges: .all)
             .overlay(alignment: .top) { TerminalBanner(controller: controller) }
             .safeAreaInset(edge: .bottom, spacing: 0) { TerminalBottomBar(controller: controller, address: address) }
             .background { TerminalObservers(controller: controller, address: address) }
@@ -364,26 +364,29 @@ struct KeyBar: View {
     var body: some View {
         HStack(spacing: 6) {
             ScrollView(.horizontal) {
-                HStack(spacing: 6) {
-                    key("esc", label: "Escape") { controller.send([0x1b]) }
-                    key("tab", label: "Tab") { controller.send([0x09]) }
-                    toggle("ctrl", label: "Control", on: controller.ctrlLatched) { controller.ctrlLatched.toggle() }
-                    toggle("alt", label: "Alt", on: controller.altLatched) { controller.altLatched.toggle() }
-                    symbol("arrow.left", label: "Left") { controller.arrow("D") }
-                    symbol("arrow.up", label: "Up") { controller.arrow("A") }
-                    symbol("arrow.down", label: "Down") { controller.arrow("B") }
-                    symbol("arrow.right", label: "Right") { controller.arrow("C") }
-                    key("^C", label: "Control C") { controller.send([0x03]) }
-                    key("|", label: "Pipe") { controller.send("|") }
-                    key("~", label: "Tilde") { controller.send("~") }
-                    key("/", label: "Slash") { controller.send("/") }
-                    key("-", label: "Dash") { controller.send("-") }
-                    symbol("doc.on.clipboard", label: "Paste") { controller.paste() }
+                // Its own container: in the bar's, scrolled keys are drawn over "Hide keyboard".
+                GlassEffectContainer(spacing: 0) {
+                    HStack(spacing: 6) {
+                        key("esc", label: "Escape") { controller.send([0x1b]) }
+                        key("tab", label: "Tab") { controller.send([0x09]) }
+                        toggle("ctrl", label: "Control", on: controller.ctrlLatched) { controller.ctrlLatched.toggle() }
+                        toggle("alt", label: "Alt", on: controller.altLatched) { controller.altLatched.toggle() }
+                        symbol("arrow.left", label: "Left") { controller.arrow("D") }
+                        symbol("arrow.up", label: "Up") { controller.arrow("A") }
+                        symbol("arrow.down", label: "Down") { controller.arrow("B") }
+                        symbol("arrow.right", label: "Right") { controller.arrow("C") }
+                        key("^C", label: "Control C") { controller.send([0x03]) }
+                        key("|", label: "Pipe") { controller.send("|") }
+                        key("~", label: "Tilde") { controller.send("~") }
+                        key("/", label: "Slash") { controller.send("/") }
+                        key("-", label: "Dash") { controller.send("-") }
+                        symbol("doc.on.clipboard", label: "Paste") { controller.paste() }
+                    }
+                    .padding(.vertical, 2)
                 }
-                .padding(.vertical, 2)
             }
             .scrollIndicators(.hidden)
-            .scrollClipDisabled()
+            .clipShape(.rect(cornerRadius: 10))
             symbol("keyboard.chevron.compact.down", label: "Hide keyboard") { controller.hideKeyboard() }
         }
     }
