@@ -218,8 +218,10 @@ struct ReviewAnswerBar: View {
     private func label(_ s: String) -> some View {
         Text(s).font(HF.ui(13, .semibold, relativeTo: .footnote)).foregroundStyle(HC.muted).fixedSize(horizontal: false, vertical: true)
     }
-    private func comment(_ s: String, _ title: String, lines: Int) -> some View {
-        ReviewComment(text: s, lines: typeSize.isAccessibilitySize ? 3 : lines) {
+    private func comment(_ s: String, _ title: String, alone: Bool) -> some View {
+        // Few enough for two comments to fit upright at the largest text size.
+        let lines = typeSize.isAccessibilitySize ? (alone ? 3 : 2) : (alone ? 8 : 5)
+        return ReviewComment(text: s, lines: lines) {
             presenter.comment = .init(title: title, text: s, core: place.core)
         }
     }
@@ -240,7 +242,7 @@ struct ReviewAnswerBar: View {
             if let quote = s.quote {
                 VStack(alignment: .leading, spacing: 3) {
                     if s.dropped != nil { label("The saved comment:") }
-                    comment(quote, "Saved comment", lines: s.dropped == nil ? 8 : 5)
+                    comment(quote, "Saved comment", alone: s.dropped == nil)
                 }
             }
             if let dropped = s.dropped {
@@ -253,7 +255,7 @@ struct ReviewAnswerBar: View {
                             .padding(.vertical, 8).contentShape(.rect).buttonStyle(.plain)
                             .accessibilityLabel(copied ? "Copied your comment" : "Copy your comment")
                     }
-                    comment(dropped, "Not saved", lines: 5)
+                    comment(dropped, "Not saved", alone: s.quote == nil)
                 }
             }
             if s.again != nil || agent != nil {

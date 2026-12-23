@@ -539,7 +539,7 @@ final class ReviewTests: XCTestCase {
                     also: ["Looks good, but wait for Monday.", "Your comment, not saved:", "Ship it, but only"], button: "review-terminal")
         expectLarge("elsewhere-long", "Another answer was there first", "elsewhere-long", also: ["Looks good, and thank you"], lines: 3, button: "Show the whole comment")
         expectLarge("elsewhere-long", "Another answer was there first", "two-long-comments", comment: Self.longComment,
-                    also: ["Looks good, and thank you", "Ship it, but only"], lines: 3, button: "review-terminal")
+                    also: ["Looks good, and thank you", "Ship it, but only"], lines: 2, button: "review-terminal")
         expectLarge("no-reply", "may or may not have been told", "no-reply")
         expectLarge("save-no-reply", "This may not be saved", "save-no-reply", button: "Try again")
         expectLarge("", "to read your comment", "commented", comment: "Wait for Monday")

@@ -54,7 +54,8 @@ struct ReviewComment: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            words.lineLimit(lines).textSelection(.enabled)
+            // Always its full number of lines: with room to spare, it could be measured with two and drawn with one.
+            words.lineLimit(lines).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
                 .background(alignment: .topLeading) {
                     words.fixedSize(horizontal: false, vertical: true)
