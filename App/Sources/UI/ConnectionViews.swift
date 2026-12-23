@@ -229,7 +229,9 @@ struct ConnectingView: View {
 
 struct FailureView: View {
     @Environment(AppStore.self) private var store
-    @State private var editing = false
+    /// Shows the machine form. RootView presents it: saving reconnects, which takes this
+    /// view off screen, and a sheet whose presenter is going away can stay up for good.
+    @Binding var editing: Bool
     @State private var confirmForget = false
 
     var body: some View {
@@ -296,16 +298,6 @@ struct FailureView: View {
             .padding(.horizontal, 24)
             .frame(maxWidth: 560)
             .frame(maxWidth: .infinity)
-        }
-        .sheet(isPresented: $editing) {
-            NavigationStack {
-                ScrollView { MachineForm(machine: store.activeMachine ?? MachineConfig()).padding(18) }
-                    .background(HC.canvas)
-                    .navigationTitle("Machine")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark") { editing = false } } }
-            }
-            .presentationDetents([.large])
         }
     }
 }

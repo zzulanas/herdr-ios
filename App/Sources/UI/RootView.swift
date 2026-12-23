@@ -4,6 +4,7 @@ import HerdrKit
 struct RootView: View {
     @Environment(AppStore.self) private var store
     @AppStorage("appearance") private var appearance = "system"
+    @State private var editingMachine = false
 
     private enum Stage: Equatable { case onboarding, connecting, failed, main }
 
@@ -28,11 +29,21 @@ struct RootView: View {
             switch stage {
             case .onboarding: OnboardingView()
             case .connecting: ConnectingView()
-            case .failed: FailureView()
+            case .failed: FailureView(editing: $editingMachine)
             case .main: MainView()
             }
         }
         .animation(.smooth(duration: 0.3), value: stage)
+        .sheet(isPresented: $editingMachine) {
+            NavigationStack {
+                ScrollView { MachineForm(machine: store.activeMachine ?? MachineConfig()).padding(18) }
+                    .background(HC.canvas)
+                    .navigationTitle("Machine")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark") { editingMachine = false } } }
+            }
+            .presentationDetents([.large])
+        }
         .overlay(alignment: .top) { ToastOverlay() }
         .sensoryFeedback(trigger: blockedCount) { old, new in new > old ? .warning : nil }
         .tint(HC.accent)
