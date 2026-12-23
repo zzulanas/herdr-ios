@@ -45,7 +45,7 @@ struct RootView: View {
             .presentationDetents([.large])
         }
         .overlay(alignment: .top) { ToastOverlay() }
-        .sensoryFeedback(trigger: blockedCount) { old, new in new > old ? .warning : nil }
+        .sensoryFeedback(trigger: alertingCount) { old, new in new > old ? .warning : nil }
         .tint(HC.accent)
         .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
         .task {
@@ -56,8 +56,10 @@ struct RootView: View {
         }
     }
 
+    /// Drives the haptic that goes with a "needs you" alert, so like the alerts it leaves
+    /// sub-agents out. The count people see is Home's (HomeModel.blocked), which has them.
     /// Cheap: no names or pane index, just the attention words.
-    private var blockedCount: Int {
+    private var alertingCount: Int {
         store.terminals.values.lazy.filter { $0.isLive && $0.parent == nil && store.attention(of: $0.address) == .blocked }.count
     }
 }

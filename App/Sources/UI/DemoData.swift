@@ -43,7 +43,7 @@ extension AppStore {
         }
         let h = "/home/dev/projects"
         let qd = "sp0e8740efde1fda7f685c0830eccaf96", hi = "sp949e2b1c0f3a4d7e8b6c5a4f3e2d1c0b", df = "sp3c1d9a7e5b2f4c6d8e0a1b3c5d7e9f1a", hm = "sp7a5b3c1d9e8f7a6b5c4d3e2f1a0b9c8d"
-        let records = [
+        var records = [
             rec("t14", title: "✻ Global time slider for analytics dashboard", cwd: "\(h)/webapp", space: qd, tab: "tbe1c617622ecfb9c2bc24abdb3c5c02e3", status: "working", agoMin: 1),
             rec("t21", title: "Explore chart components", cwd: "\(h)/webapp", space: qd, tab: "tbe1c617622ecfb9c2bc24abdb3c5c02e3", status: "working", parent: "t14", agoMin: 0.5, name: "Explore"),
             rec("t15", title: "Migrate auth to OAuth device flow", cwd: "\(h)/herdr-ios", space: hi, tab: "tb11aa22bb33cc44dd55ee66ff77889900", status: "blocked", agoMin: 4),
@@ -53,6 +53,17 @@ extension AppStore {
             rec("t20", title: "htop", cwd: "/home/dev", space: nil, tab: nil, status: nil, app: nil, argv: ["htop"], cols: 120, rows: 40),
             rec("t22", title: "docker compose logs -f", cwd: "\(h)/webapp", space: nil, tab: nil, status: nil, app: nil, argv: ["docker", "compose", "logs", "-f"]),
         ]
+        // HERDR_DEMO_SUBAGENTS=1: busy sub-agents of an idle parent, sub-agents of a
+        // blocked one, and an agent in no space (Home's grouping).
+        if ProcessInfo.processInfo.environment["HERDR_DEMO_SUBAGENTS"] == "1" {
+            records += [
+                rec("t23", title: "Check plugins", cwd: "/home/dev/dotfiles", space: df, tab: nil, status: "blocked", parent: "t18", agoMin: 1, name: "Check plugins"),
+                rec("t24", title: "Read changelogs", cwd: "/home/dev/dotfiles", space: df, tab: nil, status: "working", parent: "t18", agoMin: 2, name: "Read changelogs"),
+                rec("t25", title: "Compare providers", cwd: "\(h)/herdr-ios", space: hi, tab: nil, status: "working", parent: "t15", agoMin: 3, name: "Compare providers"),
+                rec("t27", title: "Draft tests", cwd: "\(h)/herdr-ios", space: hi, tab: nil, status: "idle", parent: "t15", agoMin: 5, name: "Draft tests"),
+                rec("t26", title: "Write release notes", cwd: "/home/dev", space: nil, tab: nil, status: "idle", agoMin: 30),
+            ]
+        }
         terminals = Dictionary(uniqueKeysWithValues: records.map { ($0.address, $0) })
 
         func pane(_ t: String) -> PaneRef { PaneRef(id: "p" + t, terminal: t, mod: nil, modProps: .null) }

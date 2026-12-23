@@ -701,7 +701,7 @@ final class AppStore {
         case .blocked:
             toast("\(name) needs you", body: body, level: "blocked", address: address, duration: 12)
             Sounds.play("request")
-            // RootView plays the warning haptic when the blocked count rises.
+            // RootView plays the warning haptic when its alertingCount rises.
         case .done:
             toast("\(name) finished", body: body, level: "done", address: address, duration: nil)
             Sounds.play("done")

@@ -130,6 +130,8 @@ struct ProgramIcon: View {
 struct AgentRowView: View {
     var row: AgentRow
     var indent = false
+    /// Names the parent of a sub-agent that isn't listed under it.
+    var parentName: String? = nil
     var machine: String? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -141,6 +143,7 @@ struct AgentRowView: View {
                 ProgramIcon(program: row.program, size: indent ? 15 : 18).padding(.top, 3)
                 VStack(alignment: .leading, spacing: 4) {
                     name.lineLimit(3)
+                    parentLine
                     HStack(spacing: 8) {
                         StatusMark(attention: row.attention)
                         if let since = herdrSince(row.since) {
@@ -170,18 +173,27 @@ struct AgentRowView: View {
             .foregroundStyle(row.attention == .idle ? HC.muted : HC.fg)
     }
 
+    @ViewBuilder private var parentLine: some View {
+        if let parentName {
+            Text("Sub-agent of \(parentName)").font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.muted).lineLimit(1)
+        }
+    }
+
     private var row1: some View {
         HStack(spacing: 10) {
             if indent { elbow }
             ProgramIcon(program: row.program, size: indent ? 15 : 18)
-            name.lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                name.lineLimit(1)
+                parentLine
+            }
             Spacer(minLength: 6)
             if let since = herdrSince(row.since) {
                 Text(since).font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.dim).monospacedDigit()
             }
             StatusMark(attention: row.attention)
         }
-        .frame(minHeight: indent ? 38 : HM.rowHeight)
+        .frame(minHeight: indent ? 38 : parentName != nil ? 52 : HM.rowHeight)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
