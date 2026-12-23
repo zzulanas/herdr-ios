@@ -4,6 +4,8 @@ import HerdrKit
 enum Route: Hashable {
     case space(String)
     case terminal(String)
+    case review(ReviewLoader.Place)
+    case reviews
 }
 
 /// Per-window navigation state. iPhone pushes onto `path`; iPad/landscape
@@ -95,6 +97,7 @@ struct MainView: View {
         if let target = env["HERDR_DEBUG_OPEN"], !target.isEmpty {
             if target == "settings" { nav.showSettings = true }
             else if target == "new" { nav.showNewAgent = true }
+            else if let r = store.reviews.debugRoute(target) { nav.open(r) }
             else if store.terminals[target] != nil { nav.open(.terminal(target)) }
             else if let s = store.spaces.first(where: { $0.id == target || store.spaceName($0) == target }) { nav.open(.space(s.id)) }
         }
@@ -111,6 +114,8 @@ struct RouteView: View {
         switch route {
         case .space(let id): SpaceView(spaceID: id)
         case .terminal(let a): AgentScreen(address: a)
+        case .review(let place): ReviewScreen(place: place)
+        case .reviews: ReviewList()
         }
     }
 }
@@ -174,6 +179,8 @@ struct HomeView: View {
                 if model.isEmpty {
                     EmptyHome()
                 }
+                // Under the agents that need an answer now, above the rest.
+                if model.blocked == 0 { ToReviewSection() }
                 ForEach(model.sections) { section in
                     SectionLabel(title: section.title, count: section.count, tint: section.tint)
                     CardList(items: section.rows, insetSeparator: 42) { item in
@@ -183,6 +190,7 @@ struct HomeView: View {
                         .buttonStyle(RowButtonStyle(selected: nav.selection == .terminal(item.row.address)))
                         .contextMenu { AgentMenu(address: item.row.address) }
                     }
+                    if section.title == "Needs you" { ToReviewSection() }
                 }
                 if !model.spaces.isEmpty {
                     SectionLabel(title: "Spaces", count: model.spaces.count)
@@ -198,6 +206,7 @@ struct HomeView: View {
                             .buttonStyle(RowButtonStyle(selected: nav.selection == .terminal(t.address)))
                     }
                 }
+                PastReviewsRow()
                 ModCardsSection().id("mods")
                 Color.clear.frame(height: 90)
             }

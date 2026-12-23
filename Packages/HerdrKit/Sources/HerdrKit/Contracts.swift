@@ -52,8 +52,10 @@ public struct ExecResult: Sendable, Equatable {
     public var stdout: Data
     public var stderr: Data
     public var timedOut: Bool
-    public init(code: Int?, stdout: Data, stderr: Data, timedOut: Bool) {
-        self.code = code; self.stdout = stdout; self.stderr = stderr; self.timedOut = timedOut
+    /// It wrote more than the core keeps (8 MB): the output is only the start.
+    public var truncated: Bool
+    public init(code: Int?, stdout: Data, stderr: Data, timedOut: Bool, truncated: Bool = false) {
+        self.code = code; self.stdout = stdout; self.stderr = stderr; self.timedOut = timedOut; self.truncated = truncated
     }
 }
 
