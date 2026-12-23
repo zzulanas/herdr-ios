@@ -209,11 +209,11 @@ class Box(unittest.TestCase):
 
     # The service
 
-    def start(self, retries="0.1,0.1,0.1"):
+    def start(self, retries="0.1,0.1,0.1", launch=LAUNCH, stdout=None):
         self.log = open(os.path.join(self.box, "log"), "a", encoding="utf-8")
         self.addCleanup(self.log.close)
-        self.service = subprocess.Popen([sys.executable, "-c", LAUNCH, SCRIPT, retries], env=self.env,
-                                        stdout=self.log, stderr=self.log, start_new_session=True)
+        self.service = subprocess.Popen([sys.executable, "-c", launch, SCRIPT, retries], env=self.env,
+                                        stdout=stdout or self.log, stderr=self.log, start_new_session=True)
 
     def stop(self):
         """As systemd stops it: everything it started goes too."""
@@ -387,6 +387,70 @@ class NoLostChanges(Box):
         self.arrives(("gpu/t1", NEEDS))
         self.assertEqual(self.requests()[0]["payload"]["herdr"]["core"], CORE)
 
+    def test_finished_on_another_machine_during_a_restart(self):
+        """The core's copy keeps an old time, or none; only the other machine has the real one."""
+        now = int(time.time() * 1000)
+        names = ("gpu/new", "gpu/none", "gpu/old", "gpu/gone")
+        self.start()
+        self.connect(*(agent(a, "working") for a in names), agent("t1", "working"))
+        self.heard("t1", "working")
+        self.disconnect()
+        copies = [agent(a, "idle", turn=1, status_ms=None if a == "gpu/none" else OLD) for a in names]
+        self.terminals(agent("gpu/new", "idle", turn=1, status_ms=now), agent("gpu/none", "idle", turn=1, status_ms=now),
+                       agent("gpu/old", "idle", turn=1, status_ms=OLD), agent("t1", "working"))
+        self.line({"seq": 1, "terminals": copies + [agent("t1", "working")]})
+        self.says("t1", "idle")
+        # gpu/gone can't be asked: sent, rather than lost.
+        self.arrives(("gpu/new", DONE), ("gpu/none", DONE), ("gpu/gone", DONE), ("t1", DONE))
+        self.heard("gpu/old", "idle")
+
+    def test_new_agent_on_another_machine_during_a_restart(self):
+        self.start()
+        self.connect(agent("gpu/t1", "idle"), agent("t1", "working"))
+        self.heard("gpu/t1", "idle")
+        self.disconnect()
+        now = int(time.time() * 1000)
+        self.connect(agent("gpu/t1", "idle"), agent("t1", "working"), agent("gpu/t2", "blocked", turn=1, created_ms=now, status_ms=None),
+                     agent("gpu/t3", "blocked", turn=1, created_ms=OLD))
+        self.says("t1", "idle")
+        self.arrives(("gpu/t2", NEEDS), ("t1", DONE))
+
+    def test_a_wrong_entry_in_the_state_file_is_skipped(self):
+        state = {"core": CORE, "since": {"": OLD, "gpu": "x"}, "agents": {
+            "t1": [["blocked"], 1], "t2": ["idle", "1"], "t3": [{}, 0], "t4": 3, "t5": ["idle"], "t6": ["idle", True], "ok": ["working", 0]}}
+        self.write("notify-state.json", state)
+        self.start()
+        self.connect(*(agent(f"t{i}", "idle") for i in range(1, 7)), agent("ok", "blocked", turn=1))
+        self.arrives(("ok", NEEDS))
+        self.heard("t1", "idle", 0)
+        self.assertIsNone(self.service.poll())
+
+    def test_bad_settings(self):
+        m = load_script(self.home)
+        m.log = lambda *a: None
+        both = ["blocked", "done"]
+        for on, want in ((None, both), ("blocked", both), (3, both), ({}, both), (["nope"], both), ([["done"]], both),
+                         ([], []), (["done"], ["done"]), (["blocked", "nope"], ["blocked"])):
+            self.write("notify.json", {"on": on})
+            self.assertEqual(m.config()["on"], want, on)
+        m.read_screen = lambda a: fixture("bash-short-80")
+        for detail in ("false", "true", 0, 1, None, [], False):
+            self.write("notify.json", {"detail": detail})
+            p = m.make_payload("blocked", agent("t1", "blocked"), m.Core(), m.config())
+            self.assertEqual(p["aps"]["alert"]["body"], "Waiting for your answer", detail)
+        for text, shown in (('{"detail": true}', True), ("{}", True), ('{"detail": false,}', False), ("[]", False)):
+            with open(os.path.join(self.dir, "notify.json"), "w") as f:
+                f.write(text)
+            p = m.make_payload("blocked", agent("t1", "blocked"), m.Core(), m.config())
+            self.assertEqual("build.log" in p["aps"]["alert"]["body"], shown, text)
+
+    def test_null_on_does_not_stop_the_pushes(self):
+        self.write("notify.json", {"on": None})
+        self.start()
+        self.connect(agent("t1", "working"))
+        self.says("t1", "blocked")
+        self.arrives(("t1", NEEDS))
+
     def test_config_still_works(self):
         self.write("notify.json", {"on": ["blocked"]})
         self.start()
@@ -451,6 +515,31 @@ class Sending(Box):
             with open(os.path.join(self.box, "hc.log")) as f:
                 return [json.loads(l) for l in f if l.endswith("\n")]
         return []
+
+    def test_a_log_that_cannot_be_written_does_not_stop_the_pushes(self):
+        self.apple(**{"sandbox__" + PHONE: [[503, None], [200, None]]})
+        read, write = os.pipe()
+        os.close(read)  # every write fails, as on a full disk
+        self.start(stdout=write)
+        os.close(write)
+        self.connect(agent("t1", "working"), agent("t2", "working"))
+        self.says("t1", "blocked")
+        self.arrives(("t1", NEEDS))
+        self.says("t2", "blocked")
+        self.arrives(("t1", NEEDS), ("t2", NEEDS))
+        self.assertIsNone(self.service.poll())
+
+    def test_a_dead_sender_ends_the_service_and_the_push_is_kept(self):
+        broken = LAUNCH.replace("m.run()", "m.Sender.attempt = lambda self, job: sys.exit('broken')\nm.run()")
+        self.start(launch=broken)
+        self.connect(agent("t1", "working"))
+        self.says("t1", "blocked")
+        self.until(lambda: self.service.poll() is not None, "exit")
+        self.assertEqual(self.service.returncode, 1)
+        self.restart()
+        self.connect(*self.now.values())
+        self.start()  # as systemd does
+        self.arrives(("t1", NEEDS))
 
     def test_the_queue_is_bounded(self):
         m = load_script(self.home)
@@ -903,6 +992,16 @@ class Dialogs(unittest.TestCase):
         self.assertIn("rm a\\u{202E}txt.\\u{200B}b", self.body(permission("rm a\u202etxt.\u200bb")))
         self.assertEqual(self.m.visible("tab\there\u2028\U000E0041\u2800"), "tab\\u{9}here\\u{2028}\\u{E0041}\\u{2800}")
         self.assertEqual(self.m.visible("naïve 日本語 ✔️ ❯ …\n"), "naïve 日本語 ✔️ ❯ …\n")
+
+    def test_a_joiner_is_left_alone_only_between_two_emoji(self):
+        visible, j = self.m.visible, "\u200d"
+        for emoji in ("👨\u200d👩\u200d👧", "👩🏽\u200d💻", "❤\ufe0f\u200d🔥", "🏳\ufe0f\u200d🌈"):
+            self.assertEqual(visible(emoji), emoji)
+        self.assertEqual(visible(f"rm{j} -rf 1{j}2"), "rm\\u{200D} -rf 1\\u{200D}2")
+        self.assertEqual(visible(f"👩{j}x"), "👩\\u{200D}x")
+        self.assertEqual(visible(f"x{j}👩"), "x\\u{200D}👩")
+        self.assertEqual(visible(f"👩{j}{j}👩"), "👩\\u{200D}\\u{200D}👩")
+        self.assertEqual(visible(f"👩{j}"), "👩\\u{200D}")
 
     def test_long_commands_are_visibly_cut(self):
         body = self.body(permission("\n ".join(f"step {i} " + "x" * 150 for i in range(9))))

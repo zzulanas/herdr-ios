@@ -39,7 +39,10 @@ STALE = 10 * 60               # a turn that ended longer ago than this, unseen, 
 
 
 def log(*a):
-    print(time.strftime("%H:%M:%S"), *a, flush=True)
+    try:
+        print(time.strftime("%H:%M:%S"), *a, flush=True)
+    except (OSError, ValueError):
+        pass  # a full disk or a closed log must not stop the pushes
 
 
 def load(path, default):
@@ -59,8 +62,21 @@ def save(path, value):
 
 
 def config():
-    cfg = load(os.path.join(DIR, "notify.json"), {})
-    return cfg if isinstance(cfg, dict) else {}
+    path = os.path.join(DIR, "notify.json")
+    cfg = load(path, None)
+    if not isinstance(cfg, dict):
+        if not os.path.exists(path):
+            return {}
+        log("can't read notify.json: using the defaults, with detail off")
+        return {"detail": False}  # it may have been there to say so
+    if "on" in cfg:
+        on = cfg["on"] if isinstance(cfg["on"], list) else None
+        known = [k for k in ("blocked", "done") if k in (on or [])]
+        if on is None or (on and not known):
+            log("notify.json: \"on\" takes a list of \"blocked\" and \"done\"; using both")
+            known = ["blocked", "done"]
+        cfg["on"] = known
+    return cfg
 
 
 # ---------------------------------------------------------------- APNs
@@ -269,6 +285,27 @@ IGNORABLE = [(0xAD, 0xAD), (0x34F, 0x34F), (0x61C, 0x61C), (0x115F, 0x1160), (0x
              (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF)]
 
 
+# Unicode's Emoji property outside ASCII, which Python doesn't have (from Swift's isEmoji).
+EMOJI = [(int(a, 16), int(b or a, 16)) for a, _, b in (r.partition("-") for r in """
+    A9 AE 203C 2049 2122 2139 2194-2199 21A9-21AA 231A-231B 2328 23CF 23E9-23F3 23F8-23FA 24C2 25AA-25AB 25B6 25C0
+    25FB-25FE 2600-2604 260E 2611 2614-2615 2618 261D 2620 2622-2623 2626 262A 262E-262F 2638-263A 2640 2642
+    2648-2653 265F-2660 2663 2665-2666 2668 267B 267E-267F 2692-2697 2699 269B-269C 26A0-26A1 26A7 26AA-26AB
+    26B0-26B1 26BD-26BE 26C4-26C5 26C8 26CE-26CF 26D1 26D3-26D4 26E9-26EA 26F0-26F5 26F7-26FA 26FD 2702 2705
+    2708-270D 270F 2712 2714 2716 271D 2721 2728 2733-2734 2744 2747 274C 274E 2753-2755 2757 2763-2764 2795-2797
+    27A1 27B0 27BF 2934-2935 2B05-2B07 2B1B-2B1C 2B50 2B55 3030 303D 3297 3299 1F004 1F0CF 1F170-1F171 1F17E-1F17F
+    1F18E 1F191-1F19A 1F1E6-1F1FF 1F201-1F202 1F21A 1F22F 1F232-1F23A 1F250-1F251 1F300-1F321 1F324-1F393
+    1F396-1F397 1F399-1F39B 1F39E-1F3F0 1F3F3-1F3F5 1F3F7-1F4FD 1F4FF-1F53D 1F549-1F54E 1F550-1F567 1F56F-1F570
+    1F573-1F57A 1F587 1F58A-1F58D 1F590 1F595-1F596 1F5A4-1F5A5 1F5A8 1F5B1-1F5B2 1F5BC 1F5C2-1F5C4 1F5D1-1F5D3
+    1F5DC-1F5DE 1F5E1 1F5E3 1F5E8 1F5EF 1F5F3 1F5FA-1F64F 1F680-1F6C5 1F6CB-1F6D2 1F6D5-1F6D8 1F6DC-1F6E5 1F6E9
+    1F6EB-1F6EC 1F6F0 1F6F3-1F6FC 1F7E0-1F7EB 1F7F0 1F90C-1F93A 1F93C-1F945 1F947-1F9FF 1FA70-1FA7C 1FA80-1FA8A
+    1FA8E-1FAC6 1FAC8 1FACD-1FADC 1FADF-1FAEA 1FAEF-1FAF8
+    """.split())]
+
+
+def is_emoji(c):
+    return any(a <= ord(c) <= b for a, b in EMOJI)
+
+
 def is_hidden(c):
     u = ord(c)
     if u < 0x80:
@@ -279,8 +316,19 @@ def is_hidden(c):
 
 
 def visible(s):
-    """`s` with invisible and text-reordering characters written out, as `\\u{202E}`."""
-    return "".join("\\u{%X}" % ord(c) if is_hidden(c) else c for c in s)
+    """`s` with invisible and text-reordering characters written out, as `\\u{202E}`.
+    A joiner between two emoji is left alone (one family, not three people)."""
+    return "".join("\\u{%X}" % ord(c) if is_hidden(c) and not joins_emoji(s, i) else c for i, c in enumerate(s))
+
+
+def joins_emoji(s, i):
+    if s[i] != "\u200d" or i + 1 >= len(s) or not is_emoji(s[i + 1]):
+        return False
+    # The emoji before it may carry a skin tone (an emoji itself) or a presentation mark.
+    before = i - 1
+    if before > 0 and s[before] == "\ufe0f":
+        before -= 1
+    return before >= 0 and is_emoji(s[before])
 
 
 class Line:
@@ -504,7 +552,7 @@ def dialog_text(d):
 
 
 def make_payload(kind, rec, core, cfg):
-    detail = cfg.get("detail", True)
+    detail = cfg.get("detail", True) is True  # any other value was meant to turn it off
     title, space = label(rec, detail)
     if kind == "blocked":
         head, level = f"{cut(title, 100)} needs you", "time-sensitive"
@@ -543,7 +591,8 @@ class Core:
 
 
 class Job:
-    def __init__(self, kind, rec):
+    def __init__(self, kind, rec, check_age=False):
+        self.check_age = check_age  # ask how long ago it finished
         self.kind, self.rec, self.address = kind, dict(rec), rec["address"]
         self.queued = self.due = time.monotonic()
         self.tries = 0
@@ -587,6 +636,16 @@ class Sender(threading.Thread):
                 self.settled(job.address)
 
     def run(self):
+        try:
+            self.work()
+        except BaseException as e:
+            log(f"the sender stopped: {type(e).__name__}: {e}")
+        finally:
+            # Without this thread the service looks healthy and sends nothing. End it: systemd
+            # starts it again, and the state file still has what wasn't sent.
+            os._exit(1)
+
+    def work(self):
         while True:
             with self.lock:
                 job = min(self.jobs.values(), key=lambda j: j.due, default=None)
@@ -618,7 +677,7 @@ class Sender(threading.Thread):
         payload = make_payload(job.kind, job.rec, self.core, self.cfg)
         # After the screen is read, so a dialog that was answered meanwhile isn't sent.
         if not self.still_true(job):
-            log(f"skip {job.address}: no longer {'waiting' if job.kind == 'blocked' else 'finished'}")
+            log(f"skip {job.address}: {'no longer waiting' if job.kind == 'blocked' else 'working again, or finished long ago'}")
             return False
         log(f"push {job.address}: {payload['aps']['alert']['title']}" + (f" (try {job.tries + 1})" if job.tries else ""))
         left = set()
@@ -631,11 +690,14 @@ class Sender(threading.Thread):
         return bool(left)
 
     def still_true(self, job):
-        if job.kind != "blocked" and not job.tries and time.monotonic() - job.queued < DELAYED:
+        if job.kind != "blocked" and not job.check_age and not job.tries and time.monotonic() - job.queued < DELAYED:
             return True
         rec = hc_json("get", job.address)
         if rec and "state" in rec:
             word = (rec.get("status") or {}).get("state") if rec["state"] == "live" else None
+            if job.check_age and is_old(rec):
+                return False
+            job.check_age = False
         else:
             word = self.word(job.address)
         return word in WAITING if job.kind == "blocked" else word not in BUSY
@@ -677,14 +739,15 @@ class Watcher:
 
     def restore(self):
         s = load(STATE, None)
-        try:
-            told = {a: Mark(w, int(t)) for a, (w, t) in s["agents"].items()}
-            since = {m: int(t) for m, t in s["since"].items()}
-            core = s.get("core")
-        except Exception:
+        agents, since = (s.get("agents"), s.get("since")) if isinstance(s, dict) else (None, None)
+        if not isinstance(agents, dict) or not isinstance(since, dict):
             return
-        self.told, self.seen, self.since = told, dict(told), since
-        self.core.id = core
+        # An entry of the wrong shape is skipped, not fatal.
+        self.told = {a: Mark(*m) for a, m in agents.items() if isinstance(m, list) and len(m) == 2
+                     and isinstance(m[0], (str, type(None))) and type(m[1]) is int}
+        self.seen = dict(self.told)
+        self.since = {m: t for m, t in since.items() if type(t) is int}
+        self.core.id = s.get("core") if isinstance(s.get("core"), str) else None
 
     def store(self):
         s = {"core": self.core.id, "since": self.since, "agents": self.told}
@@ -739,7 +802,9 @@ class Watcher:
             # said before we knew the machine is not news.
             machine = address.rpartition("/")[0]
             known = self.since.setdefault(machine, now_ms())
-            before = NEVER if (rec.get("status_ms") or 0) > known else mark(rec)
+            # `created_ms` too: see `is_old` for why `status_ms` can be behind.
+            newest = max(rec.get("status_ms") or 0, rec.get("created_ms") or 0)
+            before = NEVER if newest > known else mark(rec)
         self.recs[address] = rec
         self.change(rec, before, gap=True)
 
@@ -785,7 +850,7 @@ class Watcher:
         self.seen[address] = mark(rec)
         kind = self.news(rec, before, self.seen[address], gap)
         if kind:
-            self.sender.put(Job(kind, rec))
+            self.sender.put(Job(kind, rec, check_age=kind == "done" and gap and is_old(rec)))
             return
         if self.seen[address].word not in WAITING:
             self.sender.cancel(address, "blocked")
@@ -804,13 +869,27 @@ class Watcher:
         if now.word is None or now.word in BUSY or "done" not in on:
             return None
         if before.word in BUSY or again:
-            old = gap and now_ms() - (rec.get("status_ms") or now_ms()) > STALE * 1000
-            return None if old else "done"
+            # On another machine only that machine knows, so the Sender asks it.
+            return None if gap and "/" not in rec["address"] and is_old(rec) else "done"
         return None
 
 
 def now_ms():
     return int(time.time() * 1000)
+
+
+def is_old(rec):
+    """Whether it has said the same for long, as far as this record knows.
+
+    herdr's copy of an agent on another machine (`other/t1`) gets new words but keeps the
+    `status_ms` it had when the machines connected, or none: recent is true, old may not be.
+    `hc get` asks the machine itself. If that fails nobody can say, and the push is sent: a
+    late "finished" costs a glance, a dropped one is lost.
+    """
+    at = rec.get("status_ms")
+    if not at:
+        return "/" in rec["address"]
+    return now_ms() - at > STALE * 1000
 
 
 # ---------------------------------------------------------------- service
