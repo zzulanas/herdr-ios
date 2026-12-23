@@ -117,7 +117,7 @@ final class PolishTests: XCTestCase {
     func testConnectFormFieldsHaveNames() {
         launch(open: "settings")
         button("Add machine").tap()
-        for name in ["Name", "Host", "Port", "User"] { XCTAssertTrue(field(name).waitForExistence(timeout: 5), "no field called \(name)") }
+        for name in ["Name", "Host", "Other address", "Port", "User"] { XCTAssertTrue(field(name).waitForExistence(timeout: 5), "no field called \(name)") }
         XCTAssertTrue(app.buttons["Share key"].exists)
         saveShot(app, "form", in: self)
     }

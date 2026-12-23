@@ -77,7 +77,7 @@ final class PaletteTests: XCTestCase {
             Pair("blocked", on: ["background"], used: "a failed tool's output, a failed mod"),
             Pair("blocked", on: ["chrome"], used: "'Needs you' above the agents in the iPad sidebar"),
             Pair("blocked", on: ["canvas"], used: "'Needs you' above the agents; errors in the connect form and New agent; the failure icon"),
-            Pair("blocked", on: [form], used: "Settings: a failed update"),
+            Pair("blocked", on: [form], used: "Settings: a failed update, an address that showed another host key"),
             Pair("blocked", on: question, used: "question card: notes and 'More below'"),
             Pair("working", on: ["canvas"], used: "Chat: '1:36 working'"),
             Pair("working", on: ["raised"], .mark, used: "review: a picture that loads"),

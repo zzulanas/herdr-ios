@@ -91,12 +91,12 @@ struct MachineForm: View {
             }
             .herdrCard()
 
-            if !machine.usePassword { keySection }
-            hostKeySection
-
             Text("If the machine has another address, for example one at home and one over Tailscale, Herdr uses whichever answers.")
                 .font(HF.ui(12.5)).foregroundStyle(HC.dim)
                 .padding(.top, 10).padding(.horizontal, 6)
+
+            if !machine.usePassword { keySection }
+            hostKeySection
 
             if badPort || badOther {
                 Label(badPort ? "Port must be a number from 1 to 65535." : "The other address must be a host, or host:port.", systemImage: "exclamationmark.triangle.fill")
@@ -168,7 +168,7 @@ struct MachineForm: View {
             SectionLabel(title: "Host key")
             VStack(alignment: .leading, spacing: 12) {
                 Text(pinned).font(HF.mono(11.5)).foregroundStyle(HC.fg).textSelection(.enabled)
-                Button(role: .destructive) { confirmForget = true } label: { Label("Forget host key", systemImage: "key.slash") }
+                Button(role: .destructive) { confirmForget = true } label: { Label("Forget host key", systemImage: "key.slash").touchLabel() }
                     .buttonStyle(.glass)
                     .font(HF.ui(14, .medium))
                     .accessibilityIdentifier("form-forget-host-key")
@@ -379,7 +379,7 @@ struct FailureView: View {
                 }
                 .padding(.top, 6)
                 if let k = store.newKey, store.activeMachine?.addresses.count ?? 1 > 1 {
-                    Button("Try the other address") { store.tryOtherAddress(than: k) }
+                    Button { store.tryOtherAddress(than: k) } label: { Text("Try the other address").touchLabel() }
                         .buttonStyle(.glass)
                         .font(HF.ui(15, .medium))
                 }
