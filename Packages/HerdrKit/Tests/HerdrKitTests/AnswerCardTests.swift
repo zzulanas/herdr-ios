@@ -359,6 +359,65 @@ import Testing
         #expect(c.canAnswer)
     }
 
+    // MARK: Options at the card's edge
+
+    @Test func onlyAnOptionThatShowsTakesATap() {
+        func ok(_ top: Double, _ height: Double, room: Double = 150) -> Bool {
+            AnswerCard.inView(option: top...(top + height), visible: 0...room)
+        }
+        #expect(ok(0, 44) && ok(50, 44) && ok(106, 44))
+        #expect(ok(109, 44) && ok(-3, 44))                                  // nearly
+        #expect(!ok(141, 44) && !ok(125, 44) && !ok(-35, 44) && !ok(-10, 44))   // a sliver, most of it, at either edge
+        #expect(!ok(150, 44) && !ok(400, 44) && !ok(-44, 44))               // out of sight
+        // Its text starts 8 pt inside it, so no line is ever cut, however tall it is.
+        #expect(ok(8, 150) && ok(-8, 150) && !ok(9, 150) && !ok(-9, 150))
+        #expect(ok(258, 250, room: 500) && !ok(259, 250, room: 500) && !ok(275, 250, room: 500))
+        // Taller than the room: it has to fill it, with its end in view.
+        #expect(ok(-150, 300) && ok(-142, 300) && ok(-158, 300))
+        #expect(!ok(0, 300) && !ok(-75, 300) && !ok(-141, 300) && !ok(-159, 300) && !ok(-200, 300) && !ok(100, 300))
+        #expect(ok(0, 150) && ok(-1, 152))
+        #expect(!ok(0, 0) && !ok(0, 44, room: 0))
+    }
+
+    /// Tap after tap, from a sliver: a tall option shows its top, then all the rest without a gap, and then
+    /// it can be answered.
+    @Test func aTallOptionIsShownFromItsTopToItsEnd() {
+        for height in stride(from: 44.0, through: 1500, by: 7) {
+            for room in stride(from: 120.0, through: 500, by: 13) {
+                var top = room - 9, read = 0.0, taps = 0       // 9 pt of it show above the lower edge
+                #expect(!AnswerCard.inView(option: top...(top + height), visible: 0...room))
+                while !AnswerCard.inView(option: top...(top + height), visible: 0...room), taps < 50 {
+                    // As scrollTo places it; without a stop its end goes to the lower edge.
+                    top = AnswerCard.nextStop(option: top...(top + height), visible: 0...room).map { $0 * (room - height) } ?? room - height
+                    #expect(-top <= read, "\(height) in \(room): skips from \(read) to \(-top)")
+                    read = max(read, room - top)
+                    taps += 1
+                }
+                #expect(taps < 50 && read >= height - 8, "\(height) in \(room)")
+                if height <= room { #expect(taps == 1) }
+            }
+        }
+    }
+
+    @Test func whereATapOnATallOptionScrolls() {
+        func stop(_ top: Double, _ height: Double) -> Double? { AnswerCard.nextStop(option: top...(top + height), visible: 0...150) }
+        #expect(stop(141, 44) == nil && stop(-20, 150) == nil)
+        #expect(stop(141, 250) == 0 && stop(2, 250) == 0)       // its top first
+        #expect(stop(0, 250) == 1 && stop(-90, 250) == 1)       // then its end
+        #expect(stop(0, 600) == 0.25 && stop(-337.5, 600) == 1)
+    }
+
+    @Test func aTapThatScrollsLocksTheOptionsForASecond() {
+        var c = ready(a)
+        c.optionsMoved()
+        #expect(!c.canAnswer && tap(&c) == nil)
+        #expect(c.note == nil && c.pendingKey == nil)
+        clock.t += 0.9; c.refresh()
+        #expect(tap(&c) == nil)
+        clock.t += 0.2; c.refresh()
+        #expect(tap(&c) != nil)
+    }
+
     @Test func nextChangeSaysWhenToRefresh() throws {
         var c = newCard()
         #expect(c.nextChange == nil)

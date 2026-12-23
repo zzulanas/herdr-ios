@@ -139,6 +139,52 @@ final class PolishTests: XCTestCase {
         XCTAssertGreaterThan(question.frame.minY, app.navigationBars.firstMatch.frame.maxY - 1, "the question is under the bar")
     }
 
+    /// A thumb on what little shows of an option at the card's edge brings it into view, and answers nothing.
+    private func checkSliver(_ n: Int, largest: Bool, onItsSide: Bool, tall: Bool = false, shot: String, line: UInt = #line) {
+        launch(open: "t15", largest: largest)
+        if onItsSide { XCUIDevice.shared.orientation = .landscapeLeft; sleep(2) }
+        func el(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+        let more = el("card-more"), option = app.buttons["dialog-option-\(n)"], origin = app.coordinate(withNormalizedOffset: .zero)
+        XCTAssertTrue(more.waitForExistence(timeout: 10), line: line)
+        wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: option)], timeout: 10)
+        saveShot(app, shot, in: self)
+        XCTAssertGreaterThan(el("dialog-question").frame.minY, app.navigationBars.firstMatch.frame.maxY - 1, "the question is under the bar", line: line)
+        // The part that scrolls ends where "More below" begins.
+        let edge = more.frame.minY, x = app.frame.midX, start = el("dialog-question").frame.minY
+        func isSliver() -> Bool { option.frame.minY < edge - 6 && option.frame.maxY > edge + 12 && edge - option.frame.minY < 60 }
+        for _ in 0..<30 where !isSliver() {
+            let from = origin.withOffset(CGVector(dx: x, dy: edge - 60))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -45)), withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(isSliver(), "no sliver to tap: \(option.frame), edge \(edge)", line: line)
+        saveShot(app, shot + "-sliver", in: self)
+        origin.withOffset(CGVector(dx: x, dy: (option.frame.minY + edge) / 2)).tap()
+        sleep(2)
+        let sent = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'keys: '"))
+        XCTAssertEqual(sent.count, 0, "a sliver was an answer", line: line)
+        XCTAssertTrue(option.exists, "the question went", line: line)
+        XCTAssertGreaterThan(option.frame.minY, start - 20, "its beginning went by", line: line)
+        if tall { XCTAssertTrue(option.frame.height > edge - start + 9 && option.frame.maxY > edge + 9, "it isn't taller than the view: \(option.frame)", line: line) }
+        // A tall one shows its end only after more taps, and until then none of them counts.
+        for _ in 0..<6 where option.exists && option.frame.maxY > edge + 9 {
+            origin.withOffset(CGVector(dx: x, dy: edge - 30)).tap()
+            sleep(2)
+            XCTAssertEqual(sent.count, 0, "answered before its end was in view", line: line)
+        }
+        XCTAssertLessThan(option.frame.maxY, edge + 5, "it didn't come into view", line: line)
+        saveShot(app, shot + "-tapped", in: self)
+        // Now it can be read, so it counts. Near its end: the middle of a tall one can be out of view.
+        origin.withOffset(CGVector(dx: x, dy: option.frame.maxY - 20)).tap()
+        XCTAssertTrue(sent.firstMatch.waitForExistence(timeout: 10), "it can't be answered at all", line: line)
+        XCTAssertEqual(sent.allElementsBoundByIndex.map(\.label), ["keys: \(n)"], line: line)
+    }
+    func testASliverTakesNoTapOnItsSide() { checkSliver(1, largest: false, onItsSide: true, shot: "land-strip") }
+    /// "Yes, and switch to auto mode", without any of its text showing.
+    func testASliverTakesNoTapAtTheLargestSize() { checkSliver(3, largest: true, onItsSide: false, shot: "xxxl-strip") }
+    func testASliverTakesNoTapAtTheLargestSizeOnItsSide() { checkSliver(1, largest: true, onItsSide: true, shot: "xxxl-land-strip") }
+    /// Taller than the part of the card that scrolls.
+    func testASliverOfATallOptionTakesNoTap() { checkSliver(2, largest: true, onItsSide: true, tall: true, shot: "xxxl-land-tall") }
+
     /// A new question starts at its top, and can't be answered while it's out of sight.
     private func checkNewQuestionIsSeen(_ dialog: String, tapping: Bool, largest: Bool, line: UInt = #line) {
         launch(open: "t15", ["HERDR_DEBUG_DIALOG": dialog], largest: largest)

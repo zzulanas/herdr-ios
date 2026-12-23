@@ -556,6 +556,10 @@ private struct BlockedCard: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("agentViewMode") private var mode = "chat"
     @State private var state = AnswerCard(waitsToBeShown: true)
+    /// How much of each option shows, by its key. Only read by a tap, so scrolling draws nothing again.
+    @State private var reach = Reaches()
+    private struct Reach: Equatable { var inView: Bool, next: Double? }
+    private final class Reaches { var of: [String: Reach] = [:] }
     /// Always with the store's current key call, which outlives this view.
     private var card: AnswerCard {
         get { var c = state; c.keyCall = store.keyCall(for: address); return c }
@@ -567,12 +571,15 @@ private struct BlockedCard: View {
     var body: some View {
         let waiting = AgentSend.isWaitingOnChoice(store.terminals[address]?.statusWord)
         let showing = card.showing
-        // 160: the card's own edges and "More below", and the composer.
-        CappedScroll(maxHeight: tight ? max(120, min(room * 0.62, room - 160)) : nil, name: "card") {
-            parts.onAppear { card.questionShown(showing) }
+        ScrollViewReader { scroller in
+            // Leaves room for the card's own edges, "More below" (higher in large text) and the composer.
+            let rest: CGFloat = typeSize.isAccessibilitySize ? 180 : 160
+            CappedScroll(maxHeight: tight ? max(120, min(room * 0.62, room - rest)) : nil, name: "card") {
+                parts(scroller).onAppear { card.questionShown(showing) }
+            }
+            // A new question starts at its top, never scrolled down to its options.
+            .id(showing)
         }
-        // A new question starts at its top, never scrolled down to its options.
-        .id(showing)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassEffect(.regular.tint(HC.blocked.opacity(0.12)), in: .rect(cornerRadius: 22))
@@ -592,7 +599,7 @@ private struct BlockedCard: View {
         .onChange(of: waiting) { _, w in if !w { card.stoppedWaiting() } }
     }
 
-    private var parts: some View {
+    private func parts(_ scroller: ScrollViewProxy) -> some View {
         let rec = store.terminals[address]
         let waiting = AgentSend.isWaitingOnChoice(rec?.statusWord)
         let asked = waiting ? card.dialog : nil
@@ -616,7 +623,7 @@ private struct BlockedCard: View {
             if let asked, !choices.isEmpty {
                 CappedScroll(maxHeight: tight ? nil : 300, name: "options") {
                     VStack(spacing: 8) {
-                        ForEach(choices, id: \.key) { option($0, in: asked) }
+                        ForEach(choices, id: \.key) { option($0, in: asked, scroller) }
                     }
                 }
                 .id(asked)
@@ -681,8 +688,22 @@ private struct BlockedCard: View {
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(HC.border, lineWidth: 1))
     }
 
-    private func option(_ o: AgentDialog.Option, in shown: AgentDialog) -> some View {
-        Button { choose(o.key, in: shown) } label: {
+    private func option(_ o: AgentDialog.Option, in shown: AgentDialog, _ scroller: ScrollViewProxy) -> some View {
+        Button {
+            let r = reach.of[o.key]
+            if r?.inView == true { choose(o.key, in: shown); return }
+            // A thumb on the sliver above "More below" must not approve anything: show it first.
+            card.optionsMoved()
+            // VoiceOver has read all of it, so it goes straight to the end of a tall one.
+            let spoken = UIAccessibility.isVoiceOverRunning
+            let stop = r?.next.map { UnitPoint(x: 0.5, y: spoken ? 1 : $0) }
+            withAnimation(.smooth(duration: 0.25)) { scroller.scrollTo(o.key, anchor: stop) }
+            if spoken {
+                var say = AttributedString("Now in view. Double-tap again to answer.")
+                say.accessibilitySpeechAnnouncementPriority = .high     // over "dimmed", which it is for a second
+                AccessibilityNotification.Announcement(say).post()
+            }
+        } label: {
             HStack(spacing: 10) {
                 Text(o.key).font(HF.mono(13, .semibold)).foregroundStyle(HC.dim).frame(minWidth: 16)
                 VStack(alignment: .leading, spacing: 2) {
@@ -701,6 +722,12 @@ private struct BlockedCard: View {
         .background(HC.raised, in: .rect(cornerRadius: 12))
         .opacity(card.canAnswer || card.pendingKey == o.key ? 1 : 0.5)
         .disabled(!card.canAnswer)
+        .onGeometryChange(for: Reach.self) { g in
+            // Without a scroll view around it, nothing cuts it off.
+            guard let part = g.bounds(of: .scrollView) else { return Reach(inView: true, next: nil) }
+            let option = 0...Double(g.size.height), visible = Double(part.minY)...Double(part.maxY)
+            return Reach(inView: AnswerCard.inView(option: option, visible: visible), next: AnswerCard.nextStop(option: option, visible: visible))
+        } action: { reach.of[o.key] = $0 }
         .accessibilityLabel("\(o.key), \(o.label)\(o.detail.isEmpty ? "" : ", \(o.detail)")")
         .accessibilityIdentifier("dialog-option-\(o.key)")
     }

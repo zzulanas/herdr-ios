@@ -38,7 +38,11 @@ struct SettingsView: View {
                         }
                     }
                     Button { editing = MachineConfig(label: "", host: "", user: "") } label: {
-                        Label("Add machine", systemImage: "plus")
+                        // Not a Label: at the largest text that wraps under its icon.
+                        HStack(spacing: 12) {
+                            Image(systemName: "plus").font(.system(size: 17)).frame(width: 22).accessibilityHidden(true)
+                            Text("Add machine")
+                        }
                     }
                     if store.phase == .connected {
                         Button("Disconnect", role: .destructive) { store.disconnect() }
