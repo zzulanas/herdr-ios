@@ -28,15 +28,17 @@ public struct PendingOpen: Equatable, Sendable {
         /// The core whose terminals the app holds, also while it is reconnecting. Nil: none yet.
         public var core: String?
         public var connected: Bool
+        /// Disconnected by hand and not connected since: what the app holds is old.
+        public var stopped: Bool
         /// The addresses it lists.
         public var terminals: Set<String>
         /// The machines that core has added: core id -> its name for them. Nil: not asked yet.
         public var listed: [String: String]?
 
         public init(machines: [MachineConfig], active: UUID?, core: String?, connected: Bool,
-                    terminals: Set<String>, listed: [String: String]? = nil) {
+                    stopped: Bool = false, terminals: Set<String>, listed: [String: String]? = nil) {
             self.machines = machines; self.active = active; self.core = core; self.connected = connected
-            self.terminals = terminals; self.listed = listed
+            self.stopped = stopped; self.terminals = terminals; self.listed = listed
         }
     }
 
@@ -54,10 +56,17 @@ public struct PendingOpen: Equatable, Sendable {
         /// No saved machine is known to be this core. `unsure`: some haven't connected since
         /// the app began to remember core ids, so it may be one of those.
         case unknownMachine(unsure: Bool)
+        /// The connected core doesn't say who it is.
+        case unidentified
     }
+
+    /// Someone chose this machine while the tap waited: it's still what they want there.
+    public func survives(choosing m: MachineConfig) -> Bool { core != nil && core == m.coreID }
 
     /// Never answers with an address on a core other than the one it was said by.
     public func next(_ s: Situation) -> Step {
+        var s = s
+        if s.stopped, !s.connected { s.core = nil; s.terminals = [] }
         guard let core else { return s.core == nil ? .wait : .open(address) }
         if s.core == core {
             if s.terminals.contains(address) { return .open(address) }
@@ -72,8 +81,9 @@ public struct PendingOpen: Equatable, Sendable {
         }
         let known = s.machines.filter { $0.coreID == core }
         if let m = known.first(where: { $0.id == s.active }) ?? known.first {
-            // Active, and connected to another core: its new id is about to be saved.
-            return m.id == s.active ? .wait : .connect(m.id)
+            if m.id != s.active { return .connect(m.id) }
+            // Another core that answers here has its id saved before `connected`; one without an id can't.
+            return s.connected && s.core == "" ? .unidentified : .wait
         }
         if let there { return .missing(there) }
         return s.connected ? .unknownMachine(unsure: s.machines.contains { $0.coreID == nil }) : .wait
@@ -89,6 +99,20 @@ public struct PendingOpen: Equatable, Sendable {
         default: return .unreachable
         }
     }
+}
+
+/// The tap being followed, and the one question asked for it. A new tap or a new question makes
+/// every earlier question's answer worthless, however late it comes.
+public struct TapInHand: Sendable {
+    public private(set) var tap: PendingOpen?
+    private var question = 0
+    public init() {}
+
+    public mutating func take(_ tap: PendingOpen?) { self.tap = tap; question += 1 }
+    /// Keep the number; the answer counts only while `awaits` it.
+    public mutating func ask() -> Int { question += 1; return question }
+    public mutating func stopAsking() { question += 1 }
+    public func awaits(_ number: Int) -> Bool { tap != nil && number == question }
 }
 
 extension HerdrClient {

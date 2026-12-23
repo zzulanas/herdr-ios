@@ -16,7 +16,8 @@ struct NotificationSection: View {
     @State private var testing = false
     @State private var confirmUpdate = false
     @State private var updating = false
-    @State private var updateError: String?
+    /// With the core it happened on: the machine may change meanwhile.
+    @State private var updateError: (core: String?, text: String)?
 
     private var isInstalled: Bool { [.noKey, .stopped, .running].contains(notifier) }
 
@@ -44,8 +45,8 @@ struct NotificationSection: View {
                         Text("Replaces the script with version \(NotifierInstaller.bundled?.description ?? "") and restarts it. Your key and settings stay.")
                     }
                 }
-                if let updateError {
-                    Label(updateError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(HC.blocked).font(HF.ui(13.5))
+                if let updateError, updateError.core == store.hello?.coreID {
+                    Label(updateError.text, systemImage: "exclamationmark.triangle.fill").foregroundStyle(HC.blocked).font(HF.ui(13.5))
                 }
             }
             if push.authorization == .denied {
@@ -104,13 +105,13 @@ struct NotificationSection: View {
     private func update() {
         updating = true
         updateError = nil
-        let box = NotifierInstaller(store: store)
+        let box = NotifierInstaller(store: store), core = store.hello?.coreID
         Task {
             do {
                 try await box.putScript()
                 try await box.restart()
             } catch {
-                updateError = "Update failed: \(error.localizedDescription)"
+                updateError = (core, "Update failed: \(error.localizedDescription)")
             }
             await check.start(store)?.value
             updating = false

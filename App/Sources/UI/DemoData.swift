@@ -18,6 +18,18 @@ extension AppStore {
 // Launch with HERDR_DEMO=1 (e.g. SIMCTL_CHILD_HERDR_DEMO=1 xcrun simctl launch ...).
 
 extension AppStore {
+    /// HERDR_DEBUG_ON_LEAVE: a push tapped a moment before the app is in front, as iOS delivers it.
+    /// With it, `terminal.get` is answered only then, right after the tap.
+    func debugLeft() {
+        guard !Self.demoLeft, let tap = ProcessInfo.processInfo.environment["HERDR_DEBUG_ON_LEAVE"].flatMap(PendingOpen.init(debug:)) else { return }
+        Self.demoLeft = true
+        open(tap)
+        for c in Self.demoLookups { c.resume() }
+        Self.demoLookups = []
+    }
+    private static var demoLeft = false
+    private static var demoLookups: [CheckedContinuation<Void, Never>] = []
+
     static var isDemo: Bool { ProcessInfo.processInfo.environment["HERDR_DEMO"] == "1" }
 
     /// HERDR_DEBUG_ON_RETURN, for UI tests of coming back to the app: "demo" makes the
@@ -114,7 +126,7 @@ extension AppStore {
     /// when HERDR_DEMO_MACHINES_NEW=1.
     private func addDemoMachines(_ rec: Rec) {
         let env = ProcessInfo.processInfo.environment
-        if !machines.contains(where: { $0.coreID == Self.otherCore }) {
+        if !machines.contains(where: { $0.label == "other-box" }) {
             machines = [MachineConfig(label: "my-box", host: "my-box.local", user: "dev", coreID: "c0ffee42deadbeef"),
                         MachineConfig(label: "other-box", host: "other-box.local", user: "dev", coreID: Self.otherCore)]
             if env["HERDR_DEMO_MACHINES_NEW"] == "1" { machines.append(MachineConfig(label: "new-box", host: "new-box.local", user: "dev")) }
@@ -148,7 +160,7 @@ extension AppStore {
 
     private static var demoDials = 0
     /// Connecting between the demo machines. HERDR_DEBUG_OTHER_BOX: "down" (other-box can't be
-    /// reached) or "down-once" (the first try fails). False: a real connection.
+    /// reached), "down-once" (the first try fails) or "replaced" (another core answers there). False: a real connection.
     func demoConnect(to m: MachineConfig) -> Bool {
         guard Self.hasDemoMachines else { return false }
         if activeMachineID != m.id || hello == nil { clearLiveState() }
@@ -163,6 +175,7 @@ extension AppStore {
             if m.coreID == Self.otherCore, other == "down" || (other == "down-once" && dial == 1) {
                 phase = .failed("Couldn't reach \(m.host)")
             } else {
+                if m.coreID == Self.otherCore, other == "replaced" { identify("5ca1ab1e0ddf00d5", at: m) }
                 loadDemo()
             }
         }
@@ -170,12 +183,16 @@ extension AppStore {
     }
 
     /// The core's answers, as far as opening a tapped agent needs them.
-    func demoCall(_ method: String) throws -> JSONValue {
+    func demoCall(_ method: String) async throws -> JSONValue {
         switch method {
         case "machine.list" where activeMachine?.coreID != Self.otherCore:
             return ["machines": [["name": "other", "id": .string(Self.otherCore)], ["name": "third", "id": "c0c0a0123456789a"]]]
         case "machine.list": return ["machines": []]
-        case "terminal.get": throw HerdrError(kind: "not_found", message: "no terminal")
+        case "terminal.get":
+            if !Self.demoLeft, ProcessInfo.processInfo.environment["HERDR_DEBUG_ON_LEAVE"] != nil {
+                await withCheckedContinuation { Self.demoLookups.append($0) }
+            }
+            throw HerdrError(kind: "not_found", message: "no terminal")
         default: throw HerdrError.notConnected
         }
     }

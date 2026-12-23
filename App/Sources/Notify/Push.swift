@@ -94,9 +94,15 @@ final class Push {
         let body: [String: Any] = ["token": token, "env": environment, "name": UIDevice.current.name,
                                    "bundle": Bundle.main.bundleIdentifier ?? "", "updated": Int(Date().timeIntervalSince1970)]
         guard let json = try? JSONSerialization.data(withJSONObject: body, options: [.prettyPrinted, .sortedKeys]) else { return }
+        // If the reply gets lost the token may be there all the same, and removing the machine must say so.
+        let hadOne = registrations.hasAny(on: core)
+        registrations.mayHave(on: core); save()
         let r = try? await store.exec(argv: ["sh", "-c", #"mkdir -p "$HOME/.config/herdr-ios/devices" && cat > "$HOME/.config/herdr-ios/devices/$1.json""#, "sh", deviceID],
                                       cwd: nil, on: nil, timeout: 15, input: json)
-        if r?.code == 0, store.hello?.coreID == core { record(token, on: core, at: machine) }
+        if let r, !r.timedOut {
+            if r.code != 0 { if !hadOne { registrations.forget(core); save() } }
+            else if store.hello?.coreID == core { record(token, on: core, at: machine) }
+        }
     }
 
     /// Takes this phone off a box.
@@ -119,13 +125,18 @@ final class Push {
 
     /// Its box has a token of this phone, as far as we know.
     func mayBeRegistered(on machine: MachineConfig) -> Bool {
-        machine.coreID.map { registrations.hasAny(on: $0) } == true || uploadedBefore[machine.id.uuidString] != nil
+        machine.lastCore.map { registrations.hasAny(on: $0) } == true || uploadedBefore[machine.id.uuidString] != nil
     }
 
-    /// The machine was removed, or another box may answer there now.
-    func forget(_ machine: MachineConfig) {
+    func leftBehind(by machine: MachineConfig, now core: String, machines: [MachineConfig]) -> String? {
+        registrations.leftBehind(by: machine, now: core, machines: machines)
+    }
+    func forget(core: String) { registrations.forget(core); save() }
+
+    /// The machine was removed. `box`: no other saved machine is the same one.
+    func forget(_ machine: MachineConfig, box: Bool) {
         checked = false
-        if let core = machine.coreID { registrations.forget(core) }
+        if box, let core = machine.lastCore { registrations.forget(core) }
         uploadedBefore[machine.id.uuidString] = nil
         save()
     }

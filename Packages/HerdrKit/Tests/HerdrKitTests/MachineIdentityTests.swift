@@ -151,6 +151,43 @@ final class PendingOpenTests: XCTestCase {
         }
     }
 
+    func testAfterDisconnectingByHandTheOldListOpensNothing() {
+        let s = at { $0.stopped = true; $0.connected = false; $0.listed = nil }
+        XCTAssertEqual(push("t4", from: "core-my").next(s), .wait)
+        XCTAssertEqual(push("t4", from: nil).next(s), .wait)
+        XCTAssertEqual(push("t4", from: "core-other").next(s), .connect(other.id))
+        XCTAssertEqual(push("t4", from: "core-my").next(s { $0.connected = true }), .open("t4"))
+    }
+
+    func testACoreWithoutAnID() {
+        XCTAssertEqual(push("t4", from: "core-my").next(at { $0.core = ""; $0.listed = [:] }), .unidentified)
+        XCTAssertEqual(push("t4", from: "core-my").next(at { $0.core = ""; $0.connected = false }), .wait)
+    }
+
+    func testChoosingAMachineWhileATapWaits() {
+        let vpn = MachineConfig(label: "other over VPN", host: "other-vpn", coreID: "core-other")
+        XCTAssertTrue(push("t4", from: "core-other").survives(choosing: vpn))
+        XCTAssertFalse(push("t4", from: "core-other").survives(choosing: my))
+        XCTAssertFalse(push("t4", from: nil).survives(choosing: new), "neither says which core")
+    }
+
+    func testOnlyTheLastQuestionOfTheLastTapCounts() {
+        var hand = TapInHand()
+        hand.take(push("t9", from: "core-my"))
+        let first = hand.ask()
+        XCTAssertTrue(hand.awaits(first))
+        hand.take(push("t4", from: "core-my"))
+        XCTAssertFalse(hand.awaits(first), "an older tap's answer")
+        let second = hand.ask(), third = hand.ask()
+        XCTAssertFalse(hand.awaits(second), "asked again since")
+        XCTAssertTrue(hand.awaits(third))
+        hand.stopAsking()
+        XCTAssertFalse(hand.awaits(third))
+        let last = hand.ask()
+        hand.take(nil)
+        XCTAssertFalse(hand.awaits(last), "opened, or given up")
+    }
+
     func testTwoEntriesForOneBox() {
         let vpn = MachineConfig(label: "other over VPN", host: "other-vpn", coreID: "core-other")
         let s = at { $0.machines = [self.other, vpn]; $0.active = vpn.id; $0.connected = false; $0.core = nil; $0.terminals = [] }
@@ -200,6 +237,58 @@ final class PushRegistrationsTests: XCTestCase {
         r.forget("core-my")
         XCTAssertFalse(r.hasAny(on: "core-my"))
     }
+    /// The answer to the upload was lost.
+    func testMayHaveTheToken() {
+        var r = PushRegistrations()
+        r.mayHave(on: "core-my")
+        XCTAssertTrue(r.hasAny(on: "core-my"))
+        XCTAssertFalse(r.has("aa", on: "core-my"))
+        r.record("aa", on: "core-my"); r.mayHave(on: "core-my")
+        XCTAssertTrue(r.has("aa", on: "core-my"))
+    }
+
+    private let a = MachineConfig(label: "a", host: "my-box.local", coreID: "core-my")
+    private let b = MachineConfig(label: "b", host: "my-box.vpn", coreID: "core-my")
+    private func moved(_ m: MachineConfig, to host: String) -> MachineConfig {
+        var n = MachineConfig(id: m.id, label: m.label, host: host, coreID: "stale, from the form")
+        n.edited(from: m)
+        return n
+    }
+
+    func testAnotherHostKeepsTheOldCoreUntilOneAnswers() throws {
+        var m = moved(a, to: "elsewhere")
+        XCTAssertNil(m.coreID)
+        XCTAssertEqual(m.movedFrom, "core-my")
+        m = moved(m, to: "elsewhere-2")
+        XCTAssertEqual(m.movedFrom, "core-my", "edited twice before anything answered")
+        XCTAssertEqual(try JSONDecoder().decode(MachineConfig.self, from: JSONEncoder().encode(m)), m, "lost on quitting")
+        m.answered(by: "core-x")
+        XCTAssertEqual(m.lastCore, "core-x")
+        XCTAssertNil(m.movedFrom)
+        XCTAssertEqual(moved(a, to: a.host).coreID, "core-my")
+    }
+
+    func testABoxLeftBehind() {
+        let r = PushRegistrations(["core-my": "aa"]), m = moved(a, to: "elsewhere")
+        XCTAssertNil(r.leftBehind(by: m, now: "core-my", machines: [m]), "the same box under another name")
+        XCTAssertEqual(r.leftBehind(by: m, now: "core-x", machines: [m]), "core-my")
+        XCTAssertEqual(r.leftBehind(by: a, now: "core-x", machines: [a]), "core-my", "another core at the same address")
+        XCTAssertNil(PushRegistrations().leftBehind(by: m, now: "core-x", machines: [m]), "it had no token")
+        XCTAssertNil(r.leftBehind(by: m, now: "core-x", machines: [m, b]), "b still wants its pushes")
+        XCTAssertNil(r.leftBehind(by: MachineConfig(host: "new"), now: "core-x", machines: []))
+    }
+
+    /// Two entries for one box: only the last one takes the token and the warning with it.
+    func testTwoEntriesForOneBox() {
+        XCTAssertTrue(PushRegistrations.shares(a, with: [a, b]))
+        XCTAssertFalse(PushRegistrations.shares(b, with: [b]))
+        // a's address was changed: until it answers, b is the last known entry.
+        let m = moved(a, to: "elsewhere")
+        XCTAssertFalse(PushRegistrations.shares(b, with: [m, b]))
+        XCTAssertTrue(PushRegistrations.shares(m, with: [m, b]))
+        XCTAssertFalse(PushRegistrations.shares(MachineConfig(), with: [MachineConfig()]), "two that never connected")
+    }
+
     func testReadsTheFileOnTheBox() {
         XCTAssertEqual(PushRegistrations.token(inFile: Data(#"{"env":"sandbox","token":"aa","updated":1}"#.utf8)), "aa")
         for bad in ["", "{", "[]", #"{"token":""}"#, #"{"env":"sandbox"}"#] {

@@ -95,6 +95,33 @@ final class MachineIdentityTests: XCTestCase {
         XCTAssertTrue(isOpen("Nightly backup check", "t15", 15))
     }
 
+    /// The first tap's agent isn't listed, so the core is asked. Its answer comes just after a second
+    /// tap, which iOS delivers before the app is in front: it must not end that one, or open anything.
+    func testTheSecondOfTwoQuickTapsWins() {
+        launch(coldTap: payload("t99", core: Self.my, name: "my-box"),
+               env: ["HERDR_DEBUG_ON_LEAVE": payload("t15", core: Self.my, name: "my-box")])
+        leaveAndTap()
+        XCTAssertTrue(isOpen("OAuth", "t15"), "the second tap was lost")
+        XCTAssertFalse(text("That agent is gone").exists, "the first tap's answer was used")
+        sleep(3)
+        XCTAssertTrue(isOpen("OAuth", "t15", 1), "something else opened later")
+    }
+
+    /// What's on screen after Disconnect is old: connect first, then open.
+    func testATapAfterDisconnectConnectsFirst() {
+        launch(tap: payload("t15", core: Self.my, name: "my-box"), env: ["HERDR_DEBUG_OPEN": "settings"])
+        let disconnect = app.buttons["Disconnect"]
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 10), "no Settings")
+        disconnect.tap()
+        XCTAssertTrue(app.buttons["Reconnect"].waitForExistence(timeout: 5), "still connected")
+        XCUIDevice.shared.press(.home)
+        sleep(1)
+        app.activate()
+        XCTAssertTrue(text("Opening SSH to").waitForExistence(timeout: 5), "it didn't connect")
+        XCTAssertTrue(isOpen("OAuth", "t15"))
+        XCTAssertFalse(text("Opening SSH to").exists, "opened before it was connected")
+    }
+
     // MARK: Nothing to open
 
     func testAnUnknownMachine() {
@@ -190,6 +217,16 @@ final class MachineIdentityTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Unknown"].exists)
         XCTAssertFalse(app.buttons["Update on my-box…"].exists, "the app has nothing newer to offer")
         shot("notifier-version-unknown")
+    }
+
+    /// Another core answers at other-box's address, and the old one still has this phone's token.
+    func testAnotherBoxAtTheSameAddressSaysTheOldOnesPushesGoOn() {
+        openSettings(["HERDR_DEBUG_OTHER_BOX": "replaced"])
+        app.staticTexts["other-box"].swipeLeft()
+        app.buttons["Connect"].tap()
+        app.navigationBars.buttons["Done"].tap()
+        XCTAssertTrue(text("The box that other-box was before keeps sending notifications").waitForExistence(timeout: 8), "it didn't say")
+        shot("box-replaced")
     }
 
     /// other-box has this phone's token and isn't connected, so removing it can't stop its pushes.

@@ -34,9 +34,12 @@ final class AppStore {
     var activeMachineID: UUID? { didSet { persistMachines() } }
     var phase: ConnectionPhase = .idle {
         didSet {
-            // Later, not from inside the connect code that set it.
-            guard pendingOpen != nil, phase != oldValue else { return }
+            guard phase != oldValue else { return }
+            if phase == .connected { stoppedByHand = false }
+            guard tapInHand.tap != nil else { return }
+            stopAsking()
             listedMachines = nil        // another core may answer next, with other machines by the same names
+            // Later, not from inside the connect code that set it.
             Task { settlePendingOpen() }
         }
     }
@@ -74,7 +77,9 @@ final class AppStore {
     private func place(_ address: String) -> PendingInput.Place { .init(machine: activeMachineID, address: address) }
 
     /// The tapped push or alert whose agent isn't open yet; it waits for the right machine.
-    private(set) var pendingOpen: PendingOpen?
+    @ObservationIgnored private var tapInHand = TapInHand()
+    /// Disconnected by hand, and not connected since.
+    @ObservationIgnored private var stoppedByHand = false
     /// Goes up with each tap, so sheets get out of its way.
     private(set) var taps = 0
     /// Where the tap led: a terminal here that the UI should open; the navigator clears it.
@@ -161,6 +166,9 @@ final class AppStore {
         case .background:
             sceneActive = false
             saveAttentionNow()
+            #if DEBUG
+            debugLeft()
+            #endif
             send(.background)     // closes the link after a short grace: iOS kills sockets in the background
         case .inactive:
             break
@@ -171,7 +179,8 @@ final class AppStore {
 
     func connect(to machine: MachineConfig, trigger: ConnectionMachine.Trigger = .user) {
         if !machines.contains(where: { $0.id == machine.id }) { machines.append(machine) }
-        if activeMachineID != machine.id { dropPendingOpen() }      // they chose another machine
+        // They chose another machine, unless it's the tapped agent's.
+        if activeMachineID != machine.id, tapInHand.tap?.survives(choosing: machine) != true { dropPendingOpen() }
         #if DEBUG
         if demoConnect(to: machine) { return }
         #endif
@@ -195,6 +204,7 @@ final class AppStore {
 
     func disconnect() {
         dropPendingOpen()
+        stoppedByHand = true
         send(.disconnect)
     }
 
@@ -202,7 +212,7 @@ final class AppStore {
         let old = machines.first { $0.id == m.id }
         // The form has a copy from when it was opened. Another host, port or user may be another box.
         var m = m
-        m.coreID = old.flatMap { $0.samePlace(as: m) ? $0.coreID : nil }
+        if let old { m.edited(from: old) }
         if let i = machines.firstIndex(where: { $0.id == m.id }) { machines[i] = m } else { machines.append(m) }
         if let password { KeyStore.setPassword(password, for: m.id) }
         if activeMachineID == nil { activeMachineID = m.id }
@@ -222,7 +232,6 @@ final class AppStore {
     /// What is saved about the box behind `m`, when another one may answer or has answered there.
     private func forgetBox(of m: MachineConfig) {
         pending.forget(machine: m.id)
-        Push.shared.forget(m)
         if m.id == activeMachineID {
             saveAttentionTask?.cancel(); saveAttentionTask = nil
             home = "~"
@@ -231,10 +240,18 @@ final class AppStore {
     }
 
     /// The core that answered at `m` says who it is. Call before anything of it is taken in.
-    private func identify(_ core: String, at m: MachineConfig) {
+    func identify(_ core: String, at m: MachineConfig) {
         guard !core.isEmpty, let i = machines.firstIndex(where: { $0.id == m.id }) else { return }
         let before = machines[i]
-        if before.coreID != core { machines[i].coreID = core }
+        if before.coreID != core || before.movedFrom != nil {
+            let left = Push.shared.leftBehind(by: before, now: core, machines: machines)
+            machines[i].answered(by: core)
+            if let left {
+                Push.shared.forget(core: left)
+                toast("Notifications stay on", body: "The box that \(m.label.isEmpty ? m.host : m.label) was before keeps sending notifications until you turn them off there.",
+                      level: "warning", address: nil, duration: 10)
+            }
+        }
         // `hello` too: the settings may have changed since that session.
         guard [before.coreID, hello?.coreID].contains(where: { $0 != nil && $0 != "" && $0 != core }) else { return }
         forgetBox(of: before)
@@ -246,10 +263,7 @@ final class AppStore {
         Push.shared.mayBeRegistered(on: m) && !canUnregister(m) && !sharesBox(m)
     }
     private func canUnregister(_ m: MachineConfig) -> Bool { m.id == activeMachineID && phase == .connected && client != nil }
-    /// Another saved machine is the same box, and still wants its pushes.
-    private func sharesBox(_ m: MachineConfig) -> Bool {
-        m.coreID != nil && machines.contains { $0.id != m.id && $0.coreID == m.coreID }
-    }
+    private func sharesBox(_ m: MachineConfig) -> Bool { PushRegistrations.shares(m, with: machines) }
 
     /// Takes this phone off the box over the open connection, which the caller is about to let go of.
     private func unregisterPushes(from m: MachineConfig) {
@@ -268,7 +282,7 @@ final class AppStore {
     func removeMachine(_ id: UUID) {
         guard let m = machines.first(where: { $0.id == id }) else { return }
         unregisterPushes(from: m)
-        if !sharesBox(m) { Push.shared.forget(m) }
+        Push.shared.forget(m, box: !sharesBox(m))
         if id == activeMachineID {
             disconnect()
             saveAttentionTask?.cancel(); saveAttentionTask = nil
@@ -604,7 +618,7 @@ final class AppStore {
     }
     func call(_ method: String, _ params: JSONValue) async throws -> JSONValue {
         #if DEBUG
-        if Self.isDemo { return try demoCall(method) }
+        if Self.isDemo { return try await demoCall(method) }
         #endif
         return try await connectedClient().call(method, params)
     }
@@ -630,7 +644,8 @@ final class AppStore {
 
     /// Someone tapped a push, or an alert in the app: open its agent, wherever it is.
     func open(_ tap: PendingOpen) {
-        pendingOpen = tap
+        stopAsking()
+        tapInHand.take(tap)
         opening = nil
         listedMachines = nil
         taps += 1
@@ -640,36 +655,48 @@ final class AppStore {
     /// Not before the app is in front: a push's tap comes a moment earlier, and a dial begun then
     /// would be replaced when `link` hears `.foreground`.
     private func followTap() {
-        guard pendingOpen != nil, sceneActive else { return }
+        guard sceneActive else { return }
         settlePendingOpen()
         // Disconnected by hand, or not begun yet: the tap asks for the connection. A link that was only
         // suspended is `.idle` to the views too, but comes back by itself.
-        if pendingOpen != nil, phase == .idle, link.state == .idle { reconnect() }
+        if tapInHand.tap != nil, phase == .idle, link.state == .idle { reconnect() }
     }
 
     private func dropPendingOpen() {
-        pendingOpen = nil
+        stopAsking()
+        tapInHand.take(nil)
+    }
+
+    private func stopAsking() {
+        tapInHand.stopAsking()
         settling?.cancel(); settling = nil
+    }
+
+    /// An answer counts only for the question last asked, on the connection it was asked on.
+    /// One that comes while the app isn't in front is dropped too: `followTap` asks again.
+    private func stillAsking(_ question: Int, _ core: String?) -> Bool {
+        tapInHand.awaits(question) && sceneActive && phase == .connected && hello?.coreID == core
     }
 
     /// Takes the next step to the tapped agent. `PendingOpen.next` decides; this carries it out.
     private func settlePendingOpen() {
-        guard let tap = pendingOpen else { return }
-        settling?.cancel(); settling = nil
+        guard sceneActive, let tap = tapInHand.tap else { return }
+        stopAsking()
         let core = hello?.coreID
         switch tap.next(.init(machines: machines, active: activeMachineID, core: core, connected: phase == .connected,
-                              terminals: Set(terminals.keys), listed: listedMachines)) {
+                              stopped: stoppedByHand, terminals: Set(terminals.keys), listed: listedMachines)) {
         case .open(let address):
             dropPendingOpen()
             opening = address
         case .wait:
             break
         case .askForMachines:
+            let question = tapInHand.ask()
             settling = Task {
                 var reply = JSONValue.null, failure: Error?
                 do { reply = try await call("machine.list", [:]) } catch { failure = error }
                 if PendingOpen.lookup(failure) == .noAnswer { await waitForLostLink() }
-                guard !Task.isCancelled, phase == .connected, hello?.coreID == core else { return }
+                guard stillAsking(question, core) else { return }
                 // Refused (an older core), or still no answer: go on with the saved machines alone.
                 listedMachines = HerdrClient.listedMachines(reply)
                 settlePendingOpen()
@@ -678,14 +705,14 @@ final class AppStore {
             guard let m = machines.first(where: { $0.id == id }) else { return }
             listedMachines = nil
             connect(to: m)
-            pendingOpen = tap       // changing machines drops it; this change is for it
         case .missing(let address):
             // Our list may be behind (just back from the background): ask the core itself.
+            let question = tapInHand.ask()
             settling = Task {
                 var failure: Error?
                 do { _ = try await call("terminal.get", ["terminal": .string(address)]) } catch { failure = error }
                 if PendingOpen.lookup(failure) == .noAnswer { await waitForLostLink() }
-                guard !Task.isCancelled, phase == .connected, hello?.coreID == core else { return }
+                guard stillAsking(question, core) else { return }
                 let machine = AgentAddress(tap.address).machine ?? tap.name ?? machineName(of: address)
                 switch PendingOpen.lookup(failure) {
                 case .there:
@@ -699,6 +726,8 @@ final class AppStore {
                     giveUp("Couldn't open that agent", "No answer from \(machineTitle). Tap it again.")
                 }
             }
+        case .unidentified:
+            giveUp("Couldn't open that agent", "\(machineTitle) doesn't say which machine it is. Updating herdr-core there may help.")
         case .unknownMachine(let unsure):
             let name = tap.name ?? "a machine Herdr doesn't know"
             giveUp("Can't open that agent", unsure
