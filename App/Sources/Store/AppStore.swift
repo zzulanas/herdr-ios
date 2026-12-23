@@ -125,6 +125,7 @@ final class AppStore {
     @ObservationIgnored private var cachedPublicKey: String?
     private let defaults = UserDefaults.standard
     let reviews = ReviewStore()
+    @ObservationIgnored private var machineList = MachineList(.standard)
 
     init() {
         reviews.app = self
@@ -1269,19 +1270,14 @@ final class AppStore {
 
     private func persistMachines() {
         if Self.isDemoMode { return }
-        if let d = try? JSONEncoder().encode(machines) { defaults.set(d, forKey: "machines") }
+        guard machineList.save(machines) else { return }
         defaults.set(activeMachineID?.uuidString, forKey: "activeMachine")
     }
 
     private func loadMachines() {
-        if let d = defaults.data(forKey: "machines"), let ms = try? JSONDecoder().decode([MachineConfig].self, from: d) {
-            machines = ms
-        } else {
-            machines = []    // first launch: onboarding asks for a machine
-        }
-        activeMachineID = defaults.string(forKey: "activeMachine").flatMap(UUID.init(uuidString:)).flatMap { id in
-            machines.contains { $0.id == id } ? id : nil
-        } ?? machines.first?.id
+        let active = defaults.string(forKey: "activeMachine").flatMap(UUID.init(uuidString:))
+        machines = machineList.load()       // empty on first launch: onboarding asks for a machine
+        activeMachineID = machines.first { $0.id == active }?.id ?? machines.first?.id
     }
 
     private struct ViewState: Codable {
