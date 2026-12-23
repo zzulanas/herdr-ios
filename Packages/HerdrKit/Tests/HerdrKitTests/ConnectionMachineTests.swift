@@ -203,7 +203,7 @@ private struct Rig {
         r.send(.retry(Rig.tailnet))
         #expect(r.dials.count == 2)
         let kinds = ConnectFailure.allCases.filter { !$0.retryable }
-        #expect(Set(kinds) == [.badPort, .hungUpAtLogin, .loginRefused, .hostKeyChanged, .noKey, .coreMissing, .coreOutdated])
+        #expect(Set(kinds) == [.badPort, .hungUpAtLogin, .loginRefused, .hostKeyChanged, .hostKeyUnknown, .noKey, .coreMissing, .coreOutdated])
     }
 
     /// Servers with a low MaxAuthTries hang up on a bad password instead of refusing it.

@@ -211,6 +211,42 @@ final class ConnectionTests: XCTestCase {
         XCTAssertFalse(app.buttons["Forget host key"].exists, "offered while the machine shows this very key")
     }
 
+    /// With a password, a machine's first key is a question, and nothing is sent before the answer.
+    func testAPasswordWaitsForTrust() throws {
+        let stranger = try FakeCore(), core = try FakeCore()       // closed for now
+        let app = launch(port: stranger.port, known: false, other: core.port, pin: "")
+        XCTAssertTrue(app.buttons["Edit machine"].waitForExistence(timeout: 15), "no failure screen")
+        try stranger.open(); try core.open()
+        defer { stranger.shut(); core.shut() }
+        app.buttons["Edit machine"].tap()
+        let toggle = app.switches["Use a password"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        let password = app.secureTextFields.firstMatch
+        XCTAssertTrue(password.waitForExistence(timeout: 3))
+        password.tap(); password.typeText("not-a-real-one")
+        app.swipeUp()
+        app.buttons["Save and connect"].tap()
+        let trust = app.buttons["Trust"]
+        XCTAssertTrue(trust.waitForExistence(timeout: 10), "it didn't ask")
+        XCTAssertTrue(app.staticTexts["new-host-key"].exists)
+        shot(app, "trust-new-key")
+        sleep(3)
+        XCTAssertTrue(stranger.silent && core.silent, "it logged in before the answer")
+        XCTAssertFalse(app.staticTexts["retry-status"].exists)
+        app.buttons["Try the other address"].tap()
+        sleep(3)
+        XCTAssertTrue(trust.waitForExistence(timeout: 10), "it didn't ask about the other one")
+        XCTAssertTrue(stranger.silent && core.silent)
+        // iOS offers to save the password some seconds later, and its sheet covers Trust.
+        let notNow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Not Now"]
+        for b in [notNow, app.buttons["Not Now"]] where b.waitForExistence(timeout: b == notNow ? 10 : 1) { b.tap(); sleep(1); break }
+        XCTAssertTrue(trust.isHittable, "something covers Trust")
+        trust.tap()
+        XCTAssertTrue(home(app).waitForExistence(timeout: 10), "Trust didn't connect")
+        XCTAssertTrue(stranger.silent, "it went back to the first address")
+    }
+
     // MARK: Away and back
 
     func testBackSoonKeepsTheLink() throws {

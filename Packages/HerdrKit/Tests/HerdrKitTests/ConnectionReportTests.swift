@@ -36,6 +36,7 @@ import Testing
         #expect(say(.droppedAtLogin) == "my-box hung up during the login. It may be refusing the key or password for dev.")
         #expect(say(.hungUpAtLogin) == "my-box keeps hanging up during the login, so Herdr stopped trying. It may be refusing the key or password for dev. Check them, then tap Retry.")
         #expect(say(.other) == "Couldn't reach my-box.")
+        #expect(say(.hostKeyUnknown).contains("hasn't sent your password"))
     }
 
     /// Something answered, so neither the network nor Tailscale is to blame.

@@ -304,6 +304,25 @@ struct ConnectingView: View {
 
 // MARK: Failure
 
+/// A machine's first host key, to compare with what the machine itself says.
+private struct TrustCard: View {
+    var key: AppStore.NewKey
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Host key at \(key.address.host)").font(HF.ui(13, .medium)).foregroundStyle(HC.muted)
+            Text(key.fingerprint).font(HF.mono(13)).foregroundStyle(HC.fg).textSelection(.enabled)
+                .accessibilityIdentifier("new-host-key")
+            Text("To see it on the machine, run there:").font(HF.ui(13)).foregroundStyle(HC.muted).padding(.top, 4)
+            Text(verbatim: "for f in /etc/ssh/ssh_host_*.pub; do ssh-keygen -lf $f; done")
+                .font(HF.mono(11.5)).foregroundStyle(HC.fg).textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .herdrCard()
+    }
+}
+
 struct FailureView: View {
     @Environment(AppStore.self) private var store
     /// Shows the machine form. RootView presents it: saving reconnects, which takes this
@@ -317,7 +336,7 @@ struct FailureView: View {
                 Image(systemName: "bolt.horizontal.circle")
                     .font(.system(size: 44, weight: .light)).foregroundStyle(HC.blocked)
                     .padding(.top, 60)
-                Text(store.phase == .idle ? "Not connected to \(store.machineTitle)" : "Couldn't connect to \(store.machineTitle)")
+                Text(store.newKey != nil ? "Is this \(store.machineTitle)?" : store.phase == .idle ? "Not connected to \(store.machineTitle)" : "Couldn't connect to \(store.machineTitle)")
                     .font(HF.ui(20, .semibold)).foregroundStyle(HC.fg)
                     .multilineTextAlignment(.center)
                 if case .failed(let msg) = store.phase {
@@ -327,19 +346,30 @@ struct FailureView: View {
                     Text(verbatim: m.places).font(HF.mono(12.5)).foregroundStyle(HC.dim).multilineTextAlignment(.center)
                 }
                 RetryStatus()
+                if let k = store.newKey { TrustCard(key: k) }
                 GlassEffectContainer {
                     HStack(spacing: 12) {
                         Button { editing = true } label: { Label("Edit machine", systemImage: "server.rack") }
                             .buttonStyle(.glass)
-                        Button { store.reconnect() } label: {
-                            Label(store.phase == .idle ? "Connect" : "Retry", systemImage: "arrow.clockwise").padding(.horizontal, 8)
+                        if let k = store.newKey {
+                            Button { store.trust(k) } label: { Label("Trust", systemImage: "checkmark.shield").padding(.horizontal, 8) }
+                                .buttonStyle(.glassProminent)
+                        } else {
+                            Button { store.reconnect() } label: {
+                                Label(store.phase == .idle ? "Connect" : "Retry", systemImage: "arrow.clockwise").padding(.horizontal, 8)
+                            }
+                            .buttonStyle(.glassProminent)
                         }
-                        .buttonStyle(.glassProminent)
                     }
                     .font(HF.ui(15.5, .semibold))
                     .controlSize(.large)
                 }
                 .padding(.top, 6)
+                if let k = store.newKey, store.activeMachine?.addresses.count ?? 1 > 1 {
+                    Button("Try the other address") { store.tryOtherAddress(than: k) }
+                        .buttonStyle(.glass)
+                        .font(HF.ui(15, .medium))
+                }
                 // A tapped push can lead here from a machine that works: this is the way back.
                 ForEach(store.machines.filter { $0.id != store.activeMachine?.id }) { m in
                     Button { store.connect(to: m) } label: { Label("Connect to \(m.label)", systemImage: "arrow.left.arrow.right") }

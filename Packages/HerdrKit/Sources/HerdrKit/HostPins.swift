@@ -65,6 +65,12 @@ public struct WrongHostKey: Error, Equatable {
     public init(shown: String) { self.shown = shown }
 }
 
+/// The first key a machine shows, before anyone has looked at it. Nothing of the login was sent.
+public struct UntrustedHostKey: Error, Equatable {
+    public var shown: String
+    public init(shown: String) { self.shown = shown }
+}
+
 /// How one address failed in an attempt that got nowhere.
 public struct AddressFailure: Equatable, Sendable {
     public var address: MachineAddress
@@ -84,6 +90,8 @@ public struct AddressFailure: Equatable, Sendable {
     /// So it only counts as a changed key when no other address could still be the machine.
     public static func telling(_ all: [AddressFailure]) -> AddressFailure {
         func anyNetworks(_ f: AddressFailure) -> Bool { AddressKind(f.address.host).homeOnly }
+        // It's up to a person now, whatever the addresses before it did.
+        if let new = all.first(where: { $0.failure == .hostKeyUnknown }) { return new }
         // The machine itself. Whatever keys other addresses showed, its own hasn't changed.
         if let reached = all.first(where: \.keyAccepted) { return reached }
         let wrong = all.filter { $0.failure == .hostKeyChanged }, rest = all.filter { $0.failure != .hostKeyChanged }

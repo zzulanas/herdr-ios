@@ -147,7 +147,7 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
 
     /// What the error proves about the connection, and no more.
     static func reason(_ error: Error) -> Error {
-        if error is WrongHostKey || error is HerdrError { return error }
+        if error is WrongHostKey || error is UntrustedHostKey || error is HerdrError { return error }
         if let e = error as? SSHClientError, case .allAuthenticationOptionsFailed = e { return ConnectFailure.loginRefused }
         // Two timers throw this. Citadel's login timer is only heard once TCP has connected.
         if let e = error as? ChannelError, case .connectTimeout(let limit) = e {

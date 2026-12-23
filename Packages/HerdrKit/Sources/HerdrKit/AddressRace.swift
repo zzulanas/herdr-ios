@@ -10,6 +10,8 @@ public struct AddressRace: Sendable {
     public enum Rule: Equatable, Sendable {
         case pinned(String)
         case inOrder
+        /// In order too, but the first key ends it: a person has to trust that one before the login goes out.
+        case askFirst
     }
     public enum Effect: Equatable, Sendable {
         case dial(Int)
@@ -24,7 +26,7 @@ public struct AddressRace: Sendable {
     }
     /// To an address that showed its host key.
     public enum Answer: Equatable, Sendable {
-        case logIn, wrongKey, tooLate
+        case logIn, wrongKey, notTrusted, tooLate
         /// The key it was let in with, again: servers renew the session keys of a running
         /// connection now and then, and show their host key each time.
         case sameAgain
@@ -36,9 +38,12 @@ public struct AddressRace: Sendable {
     private enum Leg: Equatable { case waiting, dialing, failed, closed, ready }
     private var legs: [Leg]
     private let rule: Rule
+    private var oneByOne: Bool { if case .pinned = rule { false } else { true } }
     private var over = false
     /// The keys that were let in, by address.
     private var letIn: [Int: String] = [:]
+    /// It showed a key nobody has trusted yet.
+    private var asking: Int?
     /// It showed the right key, and is logging in or has.
     public private(set) var winner: Int?
 
@@ -55,10 +60,10 @@ public struct AddressRace: Sendable {
     public mutating func start() -> [Effect] {
         guard !over, legs[0] == .waiting else { return [] }
         legs[0] = .dialing
-        return [.dial(0)] + (rule != .inOrder && legs.count > 1 ? [.wait] : [])
+        return [.dial(0)] + (!oneByOne && legs.count > 1 ? [.wait] : [])
     }
 
-    public mutating func waited() -> [Effect] { rule == .inOrder || winner != nil ? [] : dialRest() }
+    public mutating func waited() -> [Effect] { oneByOne || winner != nil ? [] : dialRest() }
 
     public mutating func showed(_ i: Int, key: String) -> (Answer, [Effect]) {
         if winner == i, let known = letIn[i], legs[i] == .dialing || legs[i] == .ready {
@@ -66,9 +71,10 @@ public struct AddressRace: Sendable {
         }
         guard !over, legs[i] == .dialing, winner == nil else { return (.tooLate, []) }
         if case .pinned(let known) = rule, key != known { return (.wrongKey, []) }     // it fails, as any other
+        if rule == .askFirst { asking = i; return (.notTrusted, []) }       // likewise
         winner = i
         letIn[i] = key
-        return (.logIn, rule == .inOrder ? [] : closeOthers(than: i))
+        return (.logIn, oneByOne ? [] : closeOthers(than: i))
     }
 
     public mutating func loggedIn(_ i: Int) -> [Effect] {
@@ -86,9 +92,10 @@ public struct AddressRace: Sendable {
     public mutating func failed(_ i: Int) -> [Effect] {
         guard !over, legs[i] == .dialing else { return [] }
         legs[i] = .failed
+        if asking == i { over = true; return [.failed] }
         if winner == i {
             // That was the machine. The others were let go: dialling them again is a new attempt.
-            guard rule == .inOrder else { over = true; return [.failed] }
+            guard oneByOne else { over = true; return [.failed] }
             winner = nil
         }
         let next = dialRest()
@@ -109,7 +116,7 @@ public struct AddressRace: Sendable {
         for i in legs.indices where legs[i] == .waiting {
             legs[i] = .dialing
             out.append(.dial(i))
-            if rule == .inOrder { break }
+            if oneByOne { break }
         }
         return out
     }
@@ -284,6 +291,7 @@ public final class RaceTransport: ByteTransport, @unchecked Sendable {
         case .wrongKey:
             live?.close()       // it was let in with another key: don't leave the link hanging
             throw WrongHostKey(shown: key)
+        case .notTrusted: throw UntrustedHostKey(shown: key)
         case .tooLate: throw Self.disconnected
         }
     }

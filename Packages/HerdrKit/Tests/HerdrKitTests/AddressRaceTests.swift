@@ -96,6 +96,16 @@ private struct Seeded: RandomNumberGenerator {
         #expect(r.loggedIn(2) == [.ready(2)])
     }
 
+    @Test func aNewKeyIsAskedAboutFirst() {
+        var r = AddressRace(count: 3, rule: .askFirst)
+        #expect(r.start() == [.dial(0)])
+        #expect(r.waited() == [])
+        #expect(r.failed(0) == [.dial(1)])
+        #expect(r.showed(1, key: "a") == (.notTrusted, []))
+        #expect(r.failed(1) == [.failed], "the next one isn't tried behind the question")
+        #expect(r.winner == nil && !r.hasOthers)
+    }
+
     @Test func cancelling() {
         var r = AddressRace(count: 3, rule: pin)
         _ = r.start(); _ = r.failed(0)
@@ -284,6 +294,20 @@ private final class FakeLeg: ByteTransport, @unchecked Sendable {
         #expect(r.winner?.key == "b")
         #expect(log.legs.count == 3 && log.passwords == ["a", "b"])
         r.close()
+    }
+
+    /// The password goes out only once the key is trusted, and then only to that key.
+    @Test func noPasswordBeforeTrust() async throws {
+        let r = race([(0.0, "", .noAnswer), (0.0, "a", .works), (0.0, "b", .works)], .askFirst)
+        let e = try #require(await start(r) as? RaceTransport.Failed)
+        #expect(e.failure.failure == .hostKeyUnknown && e.failure.address.host == "box-1")
+        #expect(e.reason as? UntrustedHostKey == UntrustedHostKey(shown: "a"))
+        #expect(log.passwords.isEmpty && log.legs.count == 2)
+        #expect(await openLegs(after: 0) == 0)
+        let trusted = race([(0.0, "b", .works), (0.03, "a", .works)], .pinned("a"))
+        #expect(await start(trusted) == nil)
+        #expect(log.passwords == ["a"])
+        trusted.close()
     }
 
     @Test func aWinnerThatFailsSaysSo() async throws {

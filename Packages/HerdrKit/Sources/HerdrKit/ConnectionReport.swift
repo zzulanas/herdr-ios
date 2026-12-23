@@ -46,6 +46,8 @@ public enum ConnectFailure: String, Codable, Error, Sendable, CaseIterable {
     /// ...again and again, so Herdr stopped.
     case hungUpAtLogin
     case loginRefused, hostKeyChanged, noKey
+    /// A first host key, which someone has to trust before the password is sent.
+    case hostKeyUnknown
     case coreMissing, coreOutdated
     /// SSH is up; herdr-core didn't reply.
     case coreSilent
@@ -56,7 +58,7 @@ public enum ConnectFailure: String, Codable, Error, Sendable, CaseIterable {
     /// Trying again by itself could work.
     public var retryable: Bool {
         switch self {
-        case .badPort, .hungUpAtLogin, .loginRefused, .hostKeyChanged, .noKey, .coreMissing, .coreOutdated: false
+        case .badPort, .hungUpAtLogin, .loginRefused, .hostKeyChanged, .hostKeyUnknown, .noKey, .coreMissing, .coreOutdated: false
         default: true
         }
     }
@@ -68,6 +70,7 @@ public enum ConnectFailure: String, Codable, Error, Sendable, CaseIterable {
     public init(_ error: Error) {
         if let f = error as? ConnectFailure { self = f; return }
         if error is WrongHostKey { self = .hostKeyChanged; return }
+        if error is UntrustedHostKey { self = .hostKeyUnknown; return }
         switch (error as? HerdrError)?.kind {
         case "auth": self = .loginRefused
         case "not_installed": self = .coreMissing
@@ -136,6 +139,8 @@ public struct FailureMessage: Sendable {
         case .coreMissing: return "herdr-core isn't installed on \(name). Install it in ~/.local/bin."
         case .coreSilent: return "SSH works, but herdr-core on \(name) didn't reply."
         case .dropped: return "The connection to \(name) dropped."
+        case .hostKeyUnknown:
+            return "Herdr hasn't connected to \(name) before, so it hasn't sent your password. Check that the fingerprint is the one \(name) shows, then tap Trust."
         case .hostKeyChanged, .coreOutdated, .noKey: return detail ?? "Couldn't connect to \(name)."
         case .noRoute, .other: return "Couldn't reach \(name)."
         }
@@ -377,6 +382,7 @@ extension ConnectFailure {
         case .droppedAtLogin, .hungUpAtLogin: "hung up during login"
         case .loginRefused: "login refused"
         case .hostKeyChanged: "host key changed"
+        case .hostKeyUnknown: "new host key, not trusted yet"
         case .noKey: "app key unavailable"
         case .coreMissing: "herdr-core not installed"
         case .coreOutdated: "herdr-core version mismatch"

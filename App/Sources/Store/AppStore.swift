@@ -137,6 +137,16 @@ final class AppStore {
     let reviews = ReviewStore()
     @ObservationIgnored private var machineList = MachineList(.standard)
     @ObservationIgnored private let pins = HostPins(.standard)
+    /// A machine's first host key, waiting for someone to trust it with the password.
+    struct NewKey: Equatable {
+        var machine: UUID
+        var key: String
+        var address: MachineAddress
+        var fingerprint: String { HostKeys.fingerprint(key) }
+    }
+    private(set) var newKey: NewKey?
+    /// Keys trusted by a tap, until herdr-core has said hello there and they are pinned.
+    @ObservationIgnored private var trusted: [UUID: String] = [:]
     /// This attempt at the machine's addresses.
     @ObservationIgnored private var race: RaceTransport?
     /// This address showed the right key last time, and then failed. It comes last until something connects.
@@ -205,6 +215,7 @@ final class AppStore {
         if activeMachineID != machine.id {
             unlucky = nil
             hostKeyMismatch = false
+            newKey = nil
             send(.disconnect)
             flushAttentionSave()
             activeMachineID = machine.id
@@ -225,6 +236,7 @@ final class AppStore {
     func disconnect() {
         dropPendingOpen()
         stoppedByHand = true
+        newKey = nil
         send(.disconnect)
     }
 
@@ -237,6 +249,7 @@ final class AppStore {
         if let password { KeyStore.setPassword(password, for: m.id) }
         if let old { pins.edited(m, from: old) }
         if let old, !old.sharesAddress(with: m), keyConfirmed == m.id { keyConfirmed = nil }
+        if let old, !old.sharesAddress(with: m) { trusted[m.id] = nil }
         pins.adopt([m])
         // It has connected before, also if the address that says so was replaced.
         let reached = "reached." + m.id.uuidString
@@ -326,6 +339,7 @@ final class AppStore {
         saveLog()
         KeyStore.setPassword(nil, for: id)
         pins.removed(m)
+        trusted[id] = nil
         for k in ["attention.", "view.", "home.", "reached."].map({ $0 + id.uuidString }) + Self.winnerKeys(id) { defaults.removeObject(forKey: k) }
     }
 
@@ -344,7 +358,21 @@ final class AppStore {
     }
 
     /// Forget a machine's pinned host key (after a legitimate reinstall).
-    func forgetHostKey(_ machine: MachineConfig) { pins.forget(machine) }
+    func forgetHostKey(_ machine: MachineConfig) { pins.forget(machine); trusted[machine.id] = nil }
+
+    /// Trust was tapped for this very key: log in where it is shown, and nowhere else.
+    func trust(_ k: NewKey) {
+        guard newKey == k, k.machine == activeMachineID else { return }
+        trusted[k.machine] = k.key
+        reconnect()
+    }
+
+    /// Something else may have answered there, say a stranger's machine at a home address.
+    func tryOtherAddress(than k: NewKey) {
+        guard newKey == k, k.machine == activeMachineID else { return }
+        unlucky = k.address     // so it comes last
+        reconnect()
+    }
 
     /// The machine whose latest attempt met the pinned key, at any address.
     private var keyConfirmed: UUID?
@@ -355,7 +383,7 @@ final class AppStore {
     }
 
     /// The pinned host key fingerprint (SHA256:…), nil before the first connect.
-    func hostKeyFingerprint(_ machine: MachineConfig) -> String? { pins.pin(of: machine).map(HostKeys.fingerprint) }
+    func hostKeyFingerprint(_ machine: MachineConfig) -> String? { (pins.pin(of: machine) ?? trusted[machine.id]).map(HostKeys.fingerprint) }
 
     /// The last connect failed because the host key changed.
     private(set) var hostKeyMismatch = false
@@ -903,6 +931,7 @@ final class AppStore {
         guard let m = currentMachine() else { return }
         closeLink()
         nextRetry = nil
+        newKey = nil
         connectStep = 0
         if case .failed = phase, trigger != .user, trigger != .coldLaunch { quietDial = true } else { quietDial = false }
         let place = m.addresses.count > 1 ? machineTitle : m.host
@@ -930,9 +959,11 @@ final class AppStore {
         } catch {
             dialFailed(error, gen: gen); return
         }
-        let known = pins.pin(of: m)
-        let race = RaceTransport(order, rule: known.map { .pinned($0) } ?? .inOrder) { [weak self] address, check in
-            Self.leg(to: address, user: m.user, auth: auth, check: check, onOpen: {
+        let rule: AddressRace.Rule
+        // A key can't be stolen by logging in with it. A password can.
+        if let known = pins.pin(of: m) ?? trusted[m.id] { rule = .pinned(known) } else if case .password = auth { rule = .askFirst } else { rule = .inOrder }
+        let race = RaceTransport(order, rule: rule) { [weak self] address, check in
+            Self.leg(to: address, user: m.user, auth: auth, check: check, onOpen: { [weak self] in
                 let at = Date()
                 Task { @MainActor in self?.loggedIn(gen: gen, at: at) }
             })
@@ -955,6 +986,7 @@ final class AppStore {
             if let w = race.winner {
                 guard pins.save(w.key, for: m, at: w.address) else { throw WrongHostKey(shown: w.key) }
                 keyConfirmed = m.id
+                trusted[m.id] = nil
             }
             identify(info.coreID, at: m)
             hello = info
@@ -1026,7 +1058,10 @@ final class AppStore {
         // On screen only: the log keeps to its own words.
         if diagnostics.isEmpty, [.other, .dropped, .droppedAtLogin].contains(what) { diagnostics = detail }
         hostKeyMismatch = what == .hostKeyChanged
-        if !hostKeyMismatch, let m = currentMachine(), let key = race?.winner?.key, key == pins.pin(of: m) { keyConfirmed = m.id } else { keyConfirmed = nil }
+        if !hostKeyMismatch, let m = currentMachine(), let key = race?.winner?.key, key == pins.pin(of: m) ?? trusted[m.id] { keyConfirmed = m.id } else { keyConfirmed = nil }
+        if let new = error as? UntrustedHostKey, let m = currentMachine() {
+            newKey = NewKey(machine: m.id, key: new.shown, address: at ?? m.addresses[0])
+        }
         lastFailure = Failure(what: what, detail: detail, network: network, address: at, otherKeys: otherKeys)
         let ended = attempt
         attempt = nil
