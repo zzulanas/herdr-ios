@@ -35,7 +35,7 @@ private struct PicturePlaceholder: View {
                 Image(systemName: "photo.badge.exclamationmark").font(.system(size: 24, weight: .light)).foregroundStyle(HC.muted)
                     .accessibilityHidden(true)
                 Text(error.picture(on: store.machineTitle)).font(HF.ui(14)).foregroundStyle(HC.muted).multilineTextAlignment(.center)
-                if error.isWorthRetrying { Button("Try again", action: retry).buttonStyle(.glass).font(HF.ui(14, .semibold)) }
+                if error.isWorthRetrying { Button(action: retry) { Text("Try again").touchLabel() }.buttonStyle(.glass).font(HF.ui(14, .semibold)) }
             } else {
                 Spinner(color: HC.working, size: 20).accessibilityLabel("Loading picture")
             }
@@ -169,6 +169,7 @@ private struct CompareTag: View {
             .background(.black.opacity(0.62), in: .capsule)
             .padding(8)
             .fixedSize()
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)     // both fit on a narrow picture
     }
 }
 
@@ -256,6 +257,7 @@ struct ReviewGallery: View {
 
     let place: ReviewLoader.Place, pages: [Page]
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var page: Int
 
     init(place: ReviewLoader.Place, start: Start) {
@@ -295,6 +297,7 @@ struct ReviewGallery: View {
         .overlay(alignment: .bottom) {
             if let caption = pages[page].caption {
                 Text(caption).font(HF.ui(14, .medium)).foregroundStyle(.white).multilineTextAlignment(.center)
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : nil)      // the card has all of it; here it would cover the picture
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .background(.black.opacity(0.62), in: .rect(cornerRadius: HM.chipRadius))
                     .padding(.horizontal, 16)

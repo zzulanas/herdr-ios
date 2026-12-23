@@ -41,6 +41,16 @@ final class PolishTests: XCTestCase {
         assertTouchable(button("Bash, Type-check"), "a step")
     }
 
+    func testReviewsAreBigEnough() {
+        launch(["HERDR_DEMO_REVIEWS": "many"])
+        assertTouchable(button("Checkout totals"), "a review")
+        assertTouchable(app.buttons["All reviews"], "'All reviews'")
+        launch(open: "review:change", ["HERDR_DEMO_REVIEWS": "1"])
+        assertTouchable(app.buttons["Open agent"], "'Open agent'")
+        launch(open: "review:change", ["HERDR_DEMO_REVIEWS": "unloaded"])
+        assertTouchable(app.buttons["Connect"], "'Connect'")
+    }
+
     // MARK: Largest text
 
     func testLargestText() {
@@ -167,6 +177,22 @@ final class PolishTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Disconnected"].waitForExistence(timeout: 5)); sleep(1)
         saveShot(app, "home-disconnected", in: self)
         XCTAssertEqual(row.frame.minY, before, accuracy: 1)
+    }
+
+    func testTheBannerLeavesTheReviewsWhereTheyWere() {
+        launch(open: "reviews", ["HERDR_DEMO_REVIEWS": "offline"])      // loses the connection by itself after 12 s
+        // On iPad the sidebar has the same rows, and its own banner: take the list's, on the right.
+        XCTAssertTrue(button("Checkout totals").waitForExistence(timeout: 10))
+        func top() -> CGFloat? {
+            app.buttons.matching(NSPredicate(format: "label CONTAINS 'Checkout totals'")).allElementsBoundByIndex
+                .map(\.frame).max { $0.minX < $1.minX }?.minY
+        }
+        let before = top()
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Lost the connection'")).firstMatch.exists, "too late to compare")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Lost the connection'")).firstMatch.waitForExistence(timeout: 20))
+        sleep(1)
+        saveShot(app, "reviews-disconnected", in: self)
+        XCTAssertEqual(top() ?? 0, before ?? -1, accuracy: 1)
     }
 
     func testSpacesWithOneNameAreToldApart() {

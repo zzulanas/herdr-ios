@@ -29,6 +29,7 @@ final class PaletteTests: XCTestCase {
         let form = form(dark: dark)
         let selectedRow = ["background", "selected"], pressedRow = ["background", "hover"]
         let bubble = ["canvas", "accent@0.16"], question = ["canvas", "blocked@0.12"]
+        let ask = ["canvas", "accent@0.1"], onPicture = ["#ffffff", "#000000@0.62"]     // a white picture is the worst
         return [
             // Plain text
             Pair("foreground", on: ["canvas"], used: "titles, Chat, the current page dot"),
@@ -39,12 +40,15 @@ final class PaletteTests: XCTestCase {
             Pair("foreground", on: [form], used: "Settings rows"),
             Pair("foreground", on: bubble, used: "Chat: your message"),
             Pair("foreground", on: question, used: "question card: the question"),
-            Pair("muted", on: ["canvas"], used: "onboarding, Chat steps"),
+            Pair("foreground", on: ask, used: "review: what the agent asks"),
+            Pair("muted", on: ["canvas"], used: "onboarding, Chat steps, review: who and when"),
             Pair("muted", on: ["background"], used: "idle names, field labels, code, table cells"),
             Pair("muted", on: selectedRow, used: "Home: an idle agent's name in the selected row on iPad"),
             Pair("muted", on: pressedRow, used: "Home: an idle agent's name in a pressed row"),
             Pair("muted", on: ["raised"], used: "question card: an option's detail; Chat: a note or command, who a message is from"),
             Pair("muted", on: [form], used: "Settings: values"),
+            Pair("muted", on: ask, used: "review: where to answer"),
+            Pair("muted", on: ["chrome"], used: "'All reviews' in the iPad sidebar when none waits"),
             Pair("muted", on: question, used: "question card: why there are no buttons"),
             Pair("dim", on: ["canvas"], used: "section titles, 'Worked for', hints"),
             Pair("dim", on: ["chrome"], used: "section titles in the iPad sidebar"),
@@ -57,7 +61,10 @@ final class PaletteTests: XCTestCase {
             Pair("terminal_foreground", on: ["background"], used: "space: preview of a terminal"),
             // Accent
             Pair("accent", on: ["canvas"], used: "Chat: links"),
-            Pair("accent", on: ["background"], used: "links in a table; checkmarks in New agent"),
+            Pair("accent", on: ["chrome"], used: "'All reviews' in the iPad sidebar"),
+            Pair("accent", on: ask, used: "review: 'The agent asks'"),
+            Pair("#ffffff", on: onPicture, used: "review: 'Before', 'After', a caption and the buttons on a picture"),
+            Pair("accent", on: ["background"], used: "review: 'Try again' in a note; links in a table; checkmarks in New agent"),
             Pair("accent", on: [form], used: "Settings: buttons"),
             Pair("accent", on: ["raised"], used: "Chat: a link in an agent's message"),
             Pair("accent", on: bubble, used: "Chat: a link in your message"),
@@ -73,6 +80,7 @@ final class PaletteTests: XCTestCase {
             Pair("blocked", on: [form], used: "Settings: a failed update"),
             Pair("blocked", on: question, used: "question card: notes and 'More below'"),
             Pair("working", on: ["canvas"], used: "Chat: '1:36 working'"),
+            Pair("working", on: ["raised"], .mark, used: "review: a picture that loads"),
             Pair("working", on: ["background"], .mark, used: "spinner"),
             Pair("working", on: selectedRow, .mark, used: "spinner in the selected row on iPad"),
             Pair("done", on: [form], used: "Settings: 'Allowed', 'Running'"),
