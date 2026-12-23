@@ -456,8 +456,19 @@ def call(method, **params):
     raise NoReply("the herdr core didn't answer" + (": " + said[-1] if said else ""))
 
 
+def status_core_id(status):
+    """The core's id in a server.status result; None if there is none, whatever was sent."""
+    core = status.get("core") if isinstance(status, dict) else None
+    value = core.get("id") if isinstance(core, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
 def core_id():
-    return (call("server.status").get("core") or {}).get("id")
+    """The id of the core `hc` talks to. Which folders may be deleted depends on it, so never None."""
+    core = status_core_id(call("server.status"))
+    if not core:
+        raise Problem("the herdr core didn't say which core it is, so nothing was changed. Update herdr and try again.")
+    return core
 
 
 def own_terminal(core):
@@ -469,13 +480,18 @@ def own_terminal(core):
         return None
     theirs = None
     # Straight to the socket: `hc` would start a core if none is there.
-    with contextlib.suppress(OSError, ValueError, AttributeError), socket.socket(socket.AF_UNIX) as s:
+    with contextlib.suppress(OSError, ValueError, RecursionError), socket.socket(socket.AF_UNIX) as s:
         s.settimeout(5)
         s.connect(path or "")
         s.sendall(b'{"jsonrpc":"2.0","id":1,"method":"server.status","params":{}}\n')
-        theirs = json.loads(s.makefile("rb").readline())["result"]["core"]["id"]
-    if core and theirs == core:
+        reply = json.loads(s.makefile("rb").readline())
+        theirs = status_core_id(reply.get("result")) if isinstance(reply, dict) else None
+    if theirs == core:
         return terminal
+    if theirs is None:
+        note("can't tell which herdr core this terminal is on, so the answer can't be sent to you. "
+             "Use `herdr-review wait <id>`.")
+        return None
     note("this terminal isn't on the herdr core the card goes to, so the answer can't be sent to you. "
          "Check HC_SESSION and HC_SOCKET, or use `herdr-review wait <id>`.")
     return None
@@ -650,7 +666,8 @@ def delete_expired(core):
     listed = {entry_id(e) for e in raw_index(call("doc.get", name=DOC).get("value"))}
     for folder in reviews_dir().iterdir():
         with contextlib.suppress(Problem, OSError):
-            if publisher(folder) != core:
+            made_for = publisher(folder)
+            if made_for is None or made_for != core:  # None: not ours, whatever `core` is
                 continue
             age = now - folder.stat().st_mtime
             if folder.name.startswith(UNFINISHED):
@@ -804,13 +821,14 @@ def wait(args):
 def remove(args):
     card_id = card_argument(args)
     folder = reviews_dir() / card_id
+    here = core_id()
     there = os.path.lexists(folder)
     if there:
         core = publisher(folder)
         if not core:
             raise Problem("%s isn't a card that herdr-review published, so nothing was deleted. "
                           "If nobody needs it, delete it yourself." % folder)
-        if core != core_id():
+        if core != here:
             raise Problem("%s was published to another herdr core, so nothing was deleted. Check HC_SESSION and HC_SOCKET." % card_id)
     listed = []
 

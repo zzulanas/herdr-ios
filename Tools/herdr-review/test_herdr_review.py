@@ -51,7 +51,8 @@ with open(os.path.join(root, "lock"), "w") as lock:
     path = os.path.join(root, "doc.json")
     doc = json.load(open(path)) if os.path.exists(path) else {"value": None, "version": 0}
     if method == "server.status":
-        reply(result={"core": {"id": os.environ.get("TEST_CORE", "c0ffee"), "name": "my-box"}})
+        reply(result=json.loads(os.environ.get("TEST_STATUS", "null")) or
+              {"core": {"id": os.environ.get("TEST_CORE", "c0ffee"), "name": "my-box"}})
     assert params["name"] == "herdr-reviews"
     if method == "doc.get":
         reply(result=doc)
@@ -125,13 +126,13 @@ class Shared(unittest.TestCase):
 
 
 class TerminalSocket:
-    """The socket of the core this terminal is on. It answers any line with the core's id."""
+    """The socket of the core this terminal is on. It answers any line with the core's id, or with `line`."""
 
-    def __init__(self, path, core):
+    def __init__(self, path, core, line=None):
         self.listener = socket.socket(socket.AF_UNIX)
         self.listener.bind(path)
         self.listener.listen()
-        self.reply = json.dumps({"id": 1, "result": {"core": {"id": core}}}).encode() + b"\n"
+        self.reply = (line or json.dumps({"id": 1, "result": {"core": {"id": core}}})).encode() + b"\n"
         threading.Thread(target=self.serve, daemon=True).start()
 
     def serve(self):
@@ -297,17 +298,33 @@ class Tool(unittest.TestCase):
     def test_a_terminal_of_another_core_is_left_out(self):
         other = str(self.root / "other")
         self.addCleanup(TerminalSocket(other, "0ddba11").close)
-        for path in (other, str(self.root / "nobody"), "x" * 300, None):
+        os.environ["HC_TERMINAL_SOCKET"] = other
+        self.published_without_a_terminal("isn't on the herdr core the card goes to")
+        self.assertIn("HC_SESSION", self.err)
+
+    def published_without_a_terminal(self, why):
+        card_id = self.publish()
+        self.assertIn(why, self.err)
+        self.assertIn("herdr-review wait", self.err)
+        self.assertNotIn("terminal", self.entries()[0])
+        self.assertNotIn("terminal", json.loads((self.reviews / card_id / "card.json").read_text()))
+
+    def test_a_terminal_that_does_not_say_its_core_is_left_out(self):
+        for path in (str(self.root / "nobody"), "x" * 300, None):
             with self.subTest(path):
                 if path:
                     os.environ["HC_TERMINAL_SOCKET"] = path
                 else:
                     del os.environ["HC_TERMINAL_SOCKET"]
-                card_id = self.publish()
-                self.assertIn("isn't on the herdr core the card goes to", self.err)
-                self.assertIn("HC_SESSION", self.err)
-                self.assertNotIn("terminal", self.entries()[0])
-                self.assertNotIn("terminal", json.loads((self.reviews / card_id / "card.json").read_text()))
+                self.published_without_a_terminal("can't tell which herdr core")
+        lines = ('{"id": 1, "error": {"code": -32601, "message": "no"}}', '{"id": 1, "result": null}', '{"id": 1, "result": []}',
+                 '{"id": 1, "result": {"core": []}}', '{"id": 1, "result": {"core": {"id": 7}}}', "null", "[]", "not json", "",
+                 "[" * 100000)
+        for i, line in enumerate(lines):
+            with self.subTest(line[:40]):
+                os.environ["HC_TERMINAL_SOCKET"] = str(self.root / ("odd%d" % i))
+                self.addCleanup(TerminalSocket(os.environ["HC_TERMINAL_SOCKET"], None, line or " ").close)
+                self.published_without_a_terminal("can't tell which herdr core")
 
     # MARK: refused folders
 
@@ -548,6 +565,31 @@ class Tool(unittest.TestCase):
         new = self.publish()
         self.assertEqual({p.name for p in self.reviews.iterdir()}, {new, recent, theirs, listed, "notes"})
         self.assertEqual([e["id"] for e in self.entries()], [new, listed])
+
+    def test_without_a_core_id_nothing_is_changed(self):
+        card_id = self.publish()
+        notes = self.reviews / "my-notes"
+        notes.mkdir()
+        (notes / "todo.txt").write_text("mine")
+        long_ago = time.time() - 40 * 86400
+        for folder in (notes, self.reviews / card_id):
+            os.utime(folder, (long_ago, long_ago))
+        before, names = self.doc(), {p.name for p in self.reviews.iterdir()}
+        for status in ({"core": {"name": "my-box"}}, {"core": None}, {"core": []}, {"core": {"id": ""}}, {"core": {"id": 7}}, {"live": 0}):
+            os.environ["TEST_STATUS"] = json.dumps(status)
+            for command in (("publish", self.card), ("rm", card_id), ("rm", "my-notes"), ("rm", "gone")):
+                with self.subTest(status=status, command=command[0]):
+                    self.run_tool(*command, code=1)
+                    self.assertIn("didn't say which core it is, so nothing was changed", self.err)
+                    self.assertEqual(self.doc(), before)
+                    self.assertEqual({p.name for p in self.reviews.iterdir()}, names)
+        # The cleanup itself, whatever it is told.
+        for core in (None, "", "c0ffee"):
+            hr.delete_expired(core)
+            self.assertTrue((notes / "todo.txt").exists(), core)
+        del os.environ["TEST_STATUS"]
+        self.publish()
+        self.assertTrue((notes / "todo.txt").exists())
 
     def test_an_interrupted_publish_is_cleaned_up_later(self):
         with mock.patch.object(hr, "change_index", side_effect=KeyboardInterrupt):
