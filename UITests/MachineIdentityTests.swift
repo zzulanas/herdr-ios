@@ -9,9 +9,9 @@ final class MachineIdentityTests: XCTestCase {
 
     override func setUp() { continueAfterFailure = false }
 
-    private func payload(_ t: String, core: String? = nil, name: String? = nil) -> String {
+    private func payload(_ t: String, core: String? = nil, name: String? = nil, card: String? = nil) -> String {
         var o = ["t": t]
-        o["core"] = core; o["name"] = name
+        o["core"] = core; o["name"] = name; o["card"] = card
         return String(decoding: try! JSONSerialization.data(withJSONObject: o), as: UTF8.self)
     }
 
@@ -124,6 +124,59 @@ final class MachineIdentityTests: XCTestCase {
         XCTAssertTrue(text("Opening SSH to").waitForExistence(timeout: 5), "it didn't connect")
         XCTAssertTrue(isOpen("OAuth", "t15"))
         XCTAssertFalse(text("Opening SSH to").exists, "opened before it was connected")
+    }
+
+    // MARK: Pushes about a review
+
+    private static let card = "20261223-0800-checkout-totals-update-instantly-a1b2c3d4"
+    private func review(_ core: String, _ name: String) -> String { payload("t16", core: core, name: name, card: Self.card) }
+    private func reviewIsOpen(_ timeout: TimeInterval = 10) -> Bool {
+        app.navigationBars["Change"].waitForExistence(timeout: timeout) && app.buttons["Approve"].waitForExistence(timeout: 10)
+            && app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Checkout totals'")).firstMatch.exists
+    }
+
+    func testAReviewOnTheActiveMachine() {
+        launch(tap: review(Self.my, "my-box"), env: ["HERDR_DEMO_REVIEWS": "1", "HERDR_DEBUG_OPEN": "settings"])
+        XCTAssertTrue(app.staticTexts["Machines"].waitForExistence(timeout: 10), "no Settings")
+        XCUIDevice.shared.press(.home)
+        sleep(1)
+        app.activate()
+        XCTAssertTrue(reviewIsOpen(), "the review didn't open")
+        XCTAssertFalse(app.staticTexts["Machines"].exists, "Settings covers it")
+        XCTAssertFalse(anyAgentOpen, "the agent opened")
+        shot("tap-review")
+    }
+
+    func testAReviewOnAnotherMachine() {
+        launch(tap: review(Self.other, "other-box"), env: ["HERDR_DEMO_REVIEWS": "1"])
+        leaveAndTap()
+        XCTAssertTrue(app.staticTexts["Connecting to other-box"].waitForExistence(timeout: 5), "it doesn't say which machine it goes to")
+        XCTAssertTrue(reviewIsOpen(), "the review didn't open")
+        shot("tap-review-other-machine")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["other-box"].waitForExistence(timeout: 5), "it's not other-box's")
+    }
+
+    func testAReviewThatLaunchesTheApp() {
+        launch(coldTap: review(Self.other, "other-box"), env: ["HERDR_DEMO_REVIEWS": "1"])
+        XCTAssertTrue(reviewIsOpen(15), "the review didn't open")
+    }
+
+    func testAReviewThatIsGone() {
+        launch(tap: review(Self.my, "my-box"), env: ["HERDR_DEMO_REVIEWS": "deleted"])
+        leaveAndTap()
+        XCTAssertTrue(text("This review was deleted").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Approve"].exists, "it can still be answered")
+        shot("tap-review-gone")
+    }
+
+    func testAReviewOnAnUnknownMachine() {
+        launch(tap: review("f00dfeed", "old-box"), env: ["HERDR_DEMO_REVIEWS": "1"])
+        leaveAndTap()
+        XCTAssertTrue(text("Can't open that review").waitForExistence(timeout: 5))
+        XCTAssertTrue(text("old-box, which isn't one of your machines").exists)
+        shot("tap-review-unknown-machine")
+        XCTAssertFalse(app.buttons["Approve"].exists, "my-box's card of the same name opened")
     }
 
     // MARK: Nothing to open

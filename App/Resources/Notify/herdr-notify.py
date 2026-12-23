@@ -2,28 +2,32 @@
 """herdr-notify: push notifications for Herdr for iOS, sent from your box.
 
 Follows `hc events` and sends an Apple push to every registered phone when an
-agent starts needing you (blocked) or finishes a turn. It talks to Apple
-directly over HTTP/2 (curl); nothing goes through a third-party relay.
+agent starts needing you (blocked), finishes a turn, or publishes a review card
+(Tools/herdr-review). It talks to Apple directly over HTTP/2 (curl); nothing goes
+through a third-party relay.
 
 Files (all under ~/.config/herdr-ios):
   apns.json      {"key_id", "team_id", "bundle_id", "key_path"}  (the app writes it)
   AuthKey.p8     your APNs auth key (chmod 600)
   devices/*.json {"token", "env": "sandbox"|"production", "name"}  (one per phone)
-  notify.json    optional: {"on": ["blocked", "done"], "subagents": false, "detail": true}
-                 "detail": false keeps what the agent's screen and title say off the
-                 lock screen
+  notify.json    optional: {"on": ["blocked", "done"], "subagents": false, "reviews": true, "detail": true}
+                 "reviews": false sends nothing about review cards
+                 "detail": false keeps what the agent's screen and title say, and what a
+                 card says, off the lock screen
   notify-state.json  what you were already told, kept across restarts (this script writes it)
 
 Usage: herdr-notify.py            run (systemd user service herdr-notify)
        herdr-notify.py --test     send a test notification to every phone
        herdr-notify.py --version  print the version
 
-Two threads. The main one follows events and only updates memory and the state
-file, so it never falls behind. The Sender reads screens and talks to Apple.
+The main thread follows events and only updates memory and the state file, so it
+never falls behind. The Sender's two threads read screens and talk to Apple: one for
+agents on other machines, which can be slow to answer, one for everything else. Cards
+reads the list of review cards.
 """
-import base64, collections, glob, hashlib, json, os, re, subprocess, sys, threading, time, unicodedata
+import base64, collections, contextlib, glob, hashlib, json, os, re, stat, subprocess, sys, threading, time, unicodedata
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 
 HOME = os.path.expanduser("~")
 DIR = os.path.join(HOME, ".config", "herdr-ios")
@@ -35,6 +39,7 @@ RESTART = 5                   # seconds before following `hc events` again
 RETRIES = (3, 15, 60, 240)    # seconds before each new try of a failed push
 QUEUE = 200                   # agents with a push waiting; past it the oldest is dropped
 DELAYED = 5                   # seconds in the queue after which "finished" is checked again
+PATIENCE = 10                 # seconds a "finished" waits for the list of review cards to be read
 STALE = 10 * 60               # a turn that ended longer ago than this, unseen, is old news
 
 
@@ -110,13 +115,15 @@ class APNs:
     def __init__(self):
         self.cfg = load(os.path.join(DIR, "apns.json"), None)
         self.jwt, self.jwt_at = None, 0
+        self.files = threading.Lock()  # both Sender threads may correct the same phone's file
 
     def ready(self):
         return bool(isinstance(self.cfg, dict) and all(self.cfg.get(k) for k in ("key_id", "team_id", "bundle_id")))
 
     def token(self):
-        if self.jwt and time.time() - self.jwt_at < 50 * 60:
-            return self.jwt
+        jwt = self.jwt  # the other thread may drop it
+        if jwt and time.time() - self.jwt_at < 50 * 60:
+            return jwt
         key_path = os.path.expanduser(self.cfg.get("key_path") or os.path.join(DIR, "AuthKey.p8"))
         head = b64url(json.dumps({"alg": "ES256", "kid": self.cfg["key_id"]}).encode())
         body = b64url(json.dumps({"iss": self.cfg["team_id"], "iat": int(time.time())}).encode())
@@ -130,8 +137,9 @@ class APNs:
         except ImportError:
             der = subprocess.run(["openssl", "dgst", "-sha256", "-sign", key_path], input=msg,
                                  capture_output=True, check=True).stdout
-        self.jwt, self.jwt_at = f"{head}.{body}.{b64url(der_to_raw(der))}", time.time()
-        return self.jwt
+        jwt = f"{head}.{body}.{b64url(der_to_raw(der))}"
+        self.jwt, self.jwt_at = jwt, time.time()
+        return jwt
 
     def devices(self):
         found = [(p, load(p, None)) for p in sorted(glob.glob(os.path.join(DIR, "devices", "*.json")))]
@@ -205,8 +213,9 @@ class APNs:
     def update(self, path, device, **fields):
         new = {k: v for k, v in dict(device, **fields).items() if v is not None}
         try:
-            if new != device and self.same(path, device):
-                save(path, new)
+            with self.files:
+                if new != device and self.same(path, device):
+                    save(path, new)
         except OSError as e:
             log("can't update", path, e)
 
@@ -217,9 +226,10 @@ class APNs:
             self.update(path, device, problem=r.reason or "Unregistered")
             return
         try:
-            if self.same(path, device):
-                os.unlink(path)
-                log(f"forgot {name}: its push token is no longer valid")
+            with self.files:
+                if self.same(path, device):
+                    os.unlink(path)
+                    log(f"forgot {name}: its push token is no longer valid")
         except OSError as e:
             log("can't delete", path, e)
 
@@ -524,6 +534,155 @@ def dialog_detail(lines):
     return "\n\n".join(b for b in out if b)
 
 
+# ---------------------------------------------------------------- review cards
+# What a push needs of a card, by the rules of Tools/herdr-review and with its reasons. A card is
+# untrusted: an agent may have copied its text from anywhere. Pictures are never opened.
+
+REVIEWS = "herdr-reviews"  # the core's document that lists the cards
+CARDS = os.path.join(HOME, ".local/share/herdr/reviews")
+CARD_BYTES = 64 * 1024
+CARD_ID = re.compile(r"(?!-)[a-z0-9-]{1,100}")
+TERMINAL = re.compile(r"[A-Za-z0-9._/-]{1,64}")
+Entry = collections.namedtuple("Entry", "id terminal created waiting")  # created: seconds
+Card = collections.namedtuple("Card", "title summary")
+
+
+class NoAnswer(Exception):
+    """The core didn't say; it may the next time."""
+
+
+def card_text(value, name, limit, lines):
+    if value is None:
+        raise ValueError(f"{name}: missing")
+    if not isinstance(value, str):
+        raise ValueError(f"{name}: must be text")
+    s = visible(value)
+    if all(c == "\n" or unicodedata.category(c) == "Zs" for c in s):
+        raise ValueError(f"{name}: is empty")
+    if len(s) > limit:
+        raise ValueError(f"{name}: too long ({len(s)} characters, limit {limit})")
+    if s.count("\n") >= lines:
+        raise ValueError(f"{name}: " + ("must be one line" if lines == 1 else f"too many lines ({s.count(chr(10)) + 1}, limit {lines})"))
+    return s
+
+
+def check_version(value):
+    if value is None:
+        raise ValueError("v: missing")
+    if type(value) not in (int, float) or not 1 <= value < 2 ** 63 or value != int(value):
+        raise ValueError("v: must be 1")
+    if value > 1:
+        raise ValueError(f"v: {int(value)} is newer than this version can read (1)")
+
+
+def without_mark(value):
+    """Text without a byte order mark before it: Swift's JSON reader drops one too."""
+    return value[1:] if isinstance(value, str) and value.startswith("\ufeff") else value
+
+
+def parse_card(data):
+    def reject(word):
+        raise ValueError(word)
+
+    twice = []
+
+    def pairs(items):
+        o = {k: without_mark(v) for k, v in items}
+        if len(o) != len(items):
+            twice.append(o)
+        return o
+    if len(data) > CARD_BYTES:
+        raise ValueError(f"card.json: too big ({len(data)} bytes, limit {CARD_BYTES})")
+    try:
+        value = json.loads(data.decode("utf-8-sig"), parse_constant=reject, object_pairs_hook=pairs)
+    except (ValueError, RecursionError):
+        raise ValueError("card.json: not valid JSON") from None
+    if twice:
+        raise ValueError("card.json: the same field is there twice")
+    if not isinstance(value, dict):
+        raise ValueError("card.json: must be an object")
+    return value
+
+
+def check_card(value):
+    check_version(value.get("v"))
+    return Card(card_text(value.get("title"), "title", 120, 1), card_text(value.get("summary"), "summary", 400, 4))
+
+
+def read_card(card):
+    """A card that still waits for an answer; None if it was answered or deleted."""
+    try:
+        folder = os.open(os.path.join(CARDS, card), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    try:
+        try:
+            os.stat("answer.json", dir_fd=folder, follow_symlinks=False)
+            return None  # it's saved before the list says so
+        except FileNotFoundError:
+            pass
+        try:
+            # NONBLOCK: opening a pipe would otherwise wait forever.
+            fd = os.open("card.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("card.json: not a regular file")
+            data = f.read(CARD_BYTES + 1)
+    finally:
+        os.close(folder)
+    value = parse_card(data)
+    if value.get("id") != card:
+        raise ValueError("id: not this card's")
+    return check_card(value)
+
+
+def check_index(value):
+    """The readable entries of the list, newest first. One it can't read is skipped."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("index: must be an object")
+    check_version(value.get("v"))
+    if not isinstance(value.get("cards"), list):
+        raise ValueError("cards: must be a list")
+    entries = {}
+    for e in value["cards"]:
+        if not isinstance(e, dict):
+            continue
+        card, terminal, created = e.get("id"), e.get("terminal"), e.get("created")
+        try:
+            card_text(e.get("title"), "title", 120, 1)
+        except ValueError:
+            continue
+        if (isinstance(card, str) and CARD_ID.fullmatch(card) and type(created) in (int, float)
+                and 1 <= created <= 253402300799 and created == int(created)
+                and e.get("kind") in ("change", "report", "question") and e.get("state") in ("waiting", "answered")
+                and (terminal is None or isinstance(terminal, str) and TERMINAL.fullmatch(terminal))):
+            entries.setdefault(card, Entry(card, terminal, int(created), e["state"] == "waiting"))
+    return entries
+
+
+def read_index():
+    # The hc command has no way to read a document, but speaks the core's protocol.
+    ask = {"jsonrpc": "2.0", "id": 1, "method": "doc.get", "params": {"name": REVIEWS}}
+    try:
+        out = subprocess.run([HC, "connect"], input=(json.dumps(ask) + "\n").encode(), capture_output=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        raise NoAnswer(type(e).__name__) from None
+    for line in out.splitlines():
+        try:
+            reply = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(reply, dict) and reply.get("id") == 1:
+            if isinstance(reply.get("result"), dict):
+                return check_index(reply["result"].get("value"))
+            raise ValueError("the core refused doc.get")
+    raise NoAnswer("no reply from the core")
+
+
 # ---------------------------------------------------------------- what a push says
 
 PLAIN = "Waiting for your answer"
@@ -551,8 +710,12 @@ def dialog_text(d):
     return "\n".join(b for b in body if b)
 
 
+def shows_detail(cfg):
+    return cfg.get("detail", True) is True  # any other value was meant to turn it off
+
+
 def make_payload(kind, rec, core, cfg):
-    detail = cfg.get("detail", True) is True  # any other value was meant to turn it off
+    detail = shows_detail(cfg)
     title, space = label(rec, detail)
     if kind == "blocked":
         head, level = f"{cut(title, 100)} needs you", "time-sensitive"
@@ -564,13 +727,27 @@ def make_payload(kind, rec, core, cfg):
     alert = {"title": head, "body": body}
     if space:
         alert["subtitle"] = cut(space, 100)
-    info = {"t": rec["address"]}
+    return pack(alert, level, 1.0 if kind == "blocked" else 0.5, rec["address"], core)
+
+
+def card_payload(entry, card, core, cfg):
+    detail = shows_detail(cfg)
+    alert = {"title": "Review ready" + (f": {cut(card.title, 120)}" if detail else ""),
+             "body": cut(next(l for l in card.summary.split("\n") if l.strip()), 200) if detail else "Open Herdr to see it"}
+    # "t" too: an app that doesn't know about cards opens the agent.
+    return pack(alert, "active", 0.7, entry.terminal, core, card=entry.id)
+
+
+def pack(alert, level, score, address, core, **more):
+    info = dict(more)
+    if address:
+        info["t"] = address
     if core.id:
         info["core"] = core.id
     if core.name:
         info["name"] = cut(core.name, 60)
-    payload = {"aps": {"alert": alert, "sound": "default", "thread-id": push_id(core.id, rec["address"]),
-                       "interruption-level": level, "relevance-score": 1.0 if kind == "blocked" else 0.5},
+    payload = {"aps": {"alert": alert, "sound": "default", "thread-id": push_id(core.id, address or "reviews"),
+                       "interruption-level": level, "relevance-score": score},
                "herdr": info}
     while len(json.dumps(payload, ensure_ascii=False).encode("utf-8", "replace")) > 4000 and len(alert["body"]) > 2:  # Apple takes 4096
         alert["body"] = alert["body"][:len(alert["body"]) // 2] + "…"
@@ -591,72 +768,96 @@ class Core:
 
 
 class Job:
-    def __init__(self, kind, rec, check_age=False):
+    """A push to send. `address` is the agent's, or a review card's id."""
+    def __init__(self, kind, address, rec=None, check_age=False, began=None, heard=0):
+        self.kind, self.address, self.rec = kind, address, rec and dict(rec)
+        self.key = f"review:{address}" if kind == "review" else address  # also its collapse id: a card replaces only itself
         self.check_age = check_age  # ask how long ago it finished
-        self.kind, self.rec, self.address = kind, dict(rec), rec["address"]
+        self.began = began          # when this piece of work began, ms
+        self.heard = heard          # the changes to the list of cards that came before it
         self.queued = self.due = time.monotonic()
         self.tries = 0
         self.phones = None  # paths still to reach; None: everyone
 
+    @property
+    def afar(self):
+        return self.kind != "review" and "/" in self.address
 
-class Sender(threading.Thread):
-    """Sends pushes one at a time, the newest per agent. A failed one waits its turn to be
-    tried again without holding up the others."""
+
+class Sender:
+    """Sends pushes one at a time, the newest per agent, and "needs you" first. A failed one waits
+    its turn to be tried again without holding up the others. Agents on other machines have a
+    thread of their own: asking about one can take seconds, and nothing here should wait for that."""
     def __init__(self, apns, cfg, core):
-        super().__init__(daemon=True)
         self.apns, self.cfg, self.core = apns, cfg, core
-        self.lock = threading.Condition()  # also guards the Watcher
-        self.jobs = {}                     # address -> Job, until it is sent or given up
+        self.lock = threading.Condition()  # also guards the Watcher and the Cards
+        self.jobs = {}                     # key -> Job, until it is sent or given up
         self.word = lambda address: None   # the Watcher's last word for an agent
         self.settled = lambda address: None
+        self.cards = None
+
+    def start(self):
+        for afar in (False, True):
+            threading.Thread(target=self.run, args=(afar,), daemon=True).start()
 
     def put(self, job):
         with self.lock:
-            self.jobs.pop(job.address, None)
+            self.jobs.pop(job.key, None)
             if len(self.jobs) >= QUEUE:
                 old = next(iter(self.jobs))
                 log(f"too many pushes waiting: dropped {old}")
-                self.finish(self.jobs[old])
-            self.jobs[job.address] = job
-            self.lock.notify()
+                self.finish(self.jobs[old], lost=True)
+            self.jobs[job.key] = job
+            self.lock.notify_all()
 
-    def cancel(self, address, kind=None):
+    def cancel(self, key, kind=None):
         with self.lock:
-            if address in self.jobs and kind in (None, self.jobs[address].kind):
-                del self.jobs[address]
+            if key in self.jobs and kind in (None, self.jobs[key].kind):
+                del self.jobs[key]
 
     def current(self, job):
         with self.lock:
-            return self.jobs.get(job.address) is job
+            return self.jobs.get(job.key) is job
 
-    def finish(self, job):
+    def finish(self, job, lost=False):
         with self.lock:
-            if self.current(job):
-                del self.jobs[job.address]
-                self.settled(job.address)
+            if not self.current(job):
+                return
+            del self.jobs[job.key]
+            # The push is out. An error here must not end this thread: after a restart it would be sent again.
+            try:
+                if job.kind == "review":
+                    self.cards.settle(job.address, lost)
+                else:
+                    self.settled(job.address)
+            except Exception as e:
+                log(f"can't note that {job.key} is done: {type(e).__name__}: {e}")
 
-    def run(self):
-        try:
-            self.work()
-        except BaseException as e:
-            log(f"the sender stopped: {type(e).__name__}: {e}")
-        finally:
-            # Without this thread the service looks healthy and sends nothing. End it: systemd
-            # starts it again, and the state file still has what wasn't sent.
-            os._exit(1)
+    def run(self, afar):
+        ends_with_me(lambda: self.work(afar), "the sender")
 
-    def work(self):
+    def next(self, afar):
+        """The job to do now, or None and how long to wait for one."""
+        now, jobs = time.monotonic(), [j for j in self.jobs.values() if j.afar == afar]
+        for j in jobs:
+            if j.due <= now and j.kind == "done" and self.cards and not self.cards.caught_up(j):
+                j.due = now + 0.1  # a card may say it better
+        ready = [j for j in jobs if j.due <= now]
+        if ready:
+            return min(ready, key=lambda j: (j.kind != "blocked", j.due)), 0
+        return None, min((j.due - now for j in jobs), default=None)
+
+    def work(self, afar=False):
         while True:
             with self.lock:
-                job = min(self.jobs.values(), key=lambda j: j.due, default=None)
-                wait = job.due - time.monotonic() if job else None
-                if job is None or wait > 0:
+                job, wait = self.next(afar)
+                if job is None:
                     self.lock.wait(wait)
                     continue
             try:
                 again = self.attempt(job)
             except Exception as e:
-                log(f"push {job.address} error: {type(e).__name__}: {e}")
+                log(f"push {job.key} error: {type(e).__name__}: {e}")
                 again = True
             with self.lock:
                 if again and job.tries < len(RETRIES):
@@ -664,8 +865,8 @@ class Sender(threading.Thread):
                     job.tries += 1
                     continue
                 if again:
-                    log(f"gave up on push {job.address}")
-                self.finish(job)
+                    log(f"gave up on push {job.key}")
+                self.finish(job, lost=again)
 
     def attempt(self, job):
         """Whether to try again later."""
@@ -674,17 +875,25 @@ class Sender(threading.Thread):
             if job.phones is None:
                 log("no phones registered yet (open Herdr on the phone while connected)")
             return False
-        payload = make_payload(job.kind, job.rec, self.core, self.cfg)
+        if job.kind == "review":
+            payload = self.cards.payload(job.address)
+            if payload is None:
+                return False
+        elif job.kind == "done" and self.cards and self.cards.cover(job):
+            log(f"skip {job.address}: its review card says it")
+            return False
+        else:
+            payload = make_payload(job.kind, job.rec, self.core, self.cfg)
         # After the screen is read, so a dialog that was answered meanwhile isn't sent.
-        if not self.still_true(job):
+        if job.kind != "review" and not self.still_true(job):
             log(f"skip {job.address}: {'no longer waiting' if job.kind == 'blocked' else 'working again, or finished long ago'}")
             return False
-        log(f"push {job.address}: {payload['aps']['alert']['title']}" + (f" (try {job.tries + 1})" if job.tries else ""))
+        log(f"push {job.key}: {payload['aps']['alert']['title']}" + (f" (try {job.tries + 1})" if job.tries else ""))
         left = set()
         for path, device in devices:
             if not self.current(job):
                 return False  # answered, or something newer to say
-            if self.apns.deliver(path, device, payload, payload["aps"]["thread-id"]) == "retry":
+            if self.apns.deliver(path, device, payload, push_id(self.core.id, job.key)) == "retry":
                 left.add(path)
         job.phones = left
         return bool(left)
@@ -703,7 +912,140 @@ class Sender(threading.Thread):
         return word in WAITING if job.kind == "blocked" else word not in BUSY
 
 
+def ends_with_me(work, name):
+    try:
+        work()
+    except BaseException as e:
+        log(f"{name} stopped: {type(e).__name__}: {e}")
+    finally:
+        # Without this thread the service looks healthy and sends nothing. End it: systemd
+        # starts it again, and the state file still has what wasn't sent.
+        os._exit(1)
+
+
 # ---------------------------------------------------------------- watching
+
+class Cards:
+    """One push per review card. The core says when its list of cards changed; a thread reads it
+    then, because that takes a moment.
+
+    `known` are the cards you were told about, or that needed no push. The state file holds them,
+    so a card published or still unsent while this service was down is new. The first time, what
+    was published before `since` stays quiet.
+    """
+    def __init__(self, sender, cfg, core):
+        self.sender, self.cfg, self.core, self.lock = sender, cfg, core, sender.lock
+        self.store = lambda: None
+        self.heard, self.read = 0, 0  # changes to the list, and how many of them the last reading covers
+        self.lost = set()             # gave up on these pushes
+        self.start_over()
+
+    def start_over(self):
+        self.entries, self.known, self.since = {}, None, now_ms()
+        self.age = getattr(self, "age", 0) + 1
+
+    def restore(self, s):
+        if isinstance(s, dict) and type(s.get("since")) is int:
+            self.since = s["since"]
+            if isinstance(s.get("known"), list):
+                self.known = dict.fromkeys(c for c in s["known"] if isinstance(c, str))
+
+    def saved(self):
+        return {"since": self.since, "known": None if self.known is None else list(self.known)}
+
+    def start(self):
+        threading.Thread(target=ends_with_me, args=(self.work, "the reader of review cards"), daemon=True).start()
+
+    def changed(self):
+        with self.lock:
+            self.heard += 1
+            self.lock.notify_all()
+
+    def work(self):
+        failed = 0
+        while True:
+            with self.lock:
+                while self.read == self.heard:
+                    self.lock.wait()
+                heard, age = self.heard, self.age
+            try:
+                entries = read_index()
+                failed = 0
+            except ValueError as e:
+                log(f"can't read the list of review cards: {e}")
+                entries = None  # until it changes
+            except NoAnswer as e:
+                if not failed:
+                    log(f"can't read the list of review cards: {e}; trying again")
+                time.sleep(min(RESTART * 2 ** failed, 60))
+                failed = min(failed + 1, 10)
+                continue
+            with self.lock:
+                if age != self.age:
+                    continue  # it was another core's
+                if entries is not None:
+                    self.take(entries)
+                self.read = heard
+                self.lock.notify_all()
+
+    def take(self, entries):
+        for card in self.entries:
+            if card not in entries:
+                self.sender.cancel(f"review:{card}")
+        self.entries = entries
+        if self.known is None:
+            self.known = dict.fromkeys(c for c, e in entries.items() if e.created * 1000 + 999 < self.since)
+        for card, e in reversed(entries.items()):
+            if not e.waiting:
+                self.sender.cancel(f"review:{card}")
+                self.known[card] = None
+            elif card not in self.known and f"review:{card}" not in self.sender.jobs:
+                self.sender.put(Job("review", card))
+        # A card can leave the list and come back; the last ones are enough to remember.
+        for card in [c for c in self.known if c not in entries][:max(0, len(self.known) - 200)]:
+            del self.known[card]
+        self.store()
+
+    def settle(self, card, lost):
+        if lost:
+            self.lost.add(card)
+        if self.known is not None:
+            self.known[card] = None
+        self.store()
+
+    def payload(self, card):
+        """None if there's nothing to say any more."""
+        with self.lock:
+            entry = self.entries.get(card)
+        try:
+            found = read_card(card) if entry and entry.waiting else None
+        except ValueError as e:
+            log(f"skip review {card}: {e}")
+            return None
+        if found is None:
+            log(f"skip review {card}: answered or deleted")
+            return None
+        return card_payload(entry, found, self.core, self.cfg)
+
+    def caught_up(self, job):
+        """Whether the cards published before this job was made are known."""
+        return self.read >= job.heard or time.monotonic() - job.queued > PATIENCE
+
+    def cover(self, job):
+        """Whether a card you're told about, and haven't answered, is from the work that just finished."""
+        if job.began is None:
+            return False
+        with self.lock:
+            mine = [e.id for e in self.entries.values() if e.waiting and e.terminal == job.address and e.id not in self.lost
+                    and e.created * 1000 + 999 >= max(job.began, self.since)]
+        for card in mine:
+            try:
+                if read_card(card):
+                    return True
+            except (ValueError, OSError):
+                pass  # there's no push about this one
+        return False
+
 
 Mark = collections.namedtuple("Mark", "word turn")  # `turn` goes up each time the agent stops working
 NEVER = Mark(None, 0)
@@ -729,10 +1071,16 @@ class Watcher:
     def __init__(self, sender, cfg, core):
         self.sender, self.cfg, self.core, self.lock = sender, cfg, core, sender.lock
         self.recs, self.seen, self.told = {}, {}, {}
+        self.began = {}  # agent -> when its current or last piece of work began, ms
+        self.last = now_ms()  # when we last heard anything
+        self.cards = Cards(sender, cfg, core) if cfg.get("reviews", True) is True else None
         self.since = {}  # machine ("" is this one) -> when we first heard of it, ms
         self.saved = None
         sender.word = lambda a: self.seen.get(a, NEVER).word
         sender.settled = self.settle
+        sender.cards = self.cards
+        if self.cards:
+            self.cards.store = self.store
         self.restore()
 
     # State file
@@ -748,9 +1096,18 @@ class Watcher:
         self.seen = dict(self.told)
         self.since = {m: t for m, t in since.items() if type(t) is int}
         self.core.id = s.get("core") if isinstance(s.get("core"), str) else None
+        # New in 2.1.0, which 2.0.0 ignores and drops.
+        began = s.get("began")
+        self.began = {a: t for a, t in began.items() if type(t) is int} if isinstance(began, dict) else {}
+        with contextlib.suppress(OSError):
+            self.last = int(os.stat(STATE).st_mtime * 1000)  # every change of an agent's state is saved
+        if self.cards:
+            self.cards.restore(s.get("reviews"))
 
     def store(self):
-        s = {"core": self.core.id, "since": self.since, "agents": self.told}
+        s = {"core": self.core.id, "since": self.since, "agents": self.told, "began": self.began}
+        if self.cards:  # without, turning them on again starts quietly
+            s["reviews"] = self.cards.saved()
         text = json.dumps(s, sort_keys=True)
         if text == self.saved:
             return
@@ -776,12 +1133,16 @@ class Watcher:
         before = self.core.id
         if connected:
             self.core.refresh()
+        if self.cards:
+            self.cards.changed()  # before any "finished" is queued: it may have a card
         with self.lock:
             if before and self.core.id != before:
                 # Another core (its state was wiped): its t1 is not the old t1.
                 log("this is a new core: starting over")
-                self.recs, self.seen, self.told, self.since = {}, {}, {}, {}
+                self.recs, self.seen, self.told, self.since, self.began = {}, {}, {}, {}, {}
                 self.sender.jobs.clear()
+                if self.cards:
+                    self.cards.start_over()
             self.since.setdefault("", now_ms())
             recs = {t["address"]: t for t in terminals if isinstance(t, dict) and t.get("address")}
             for a in [a for a in self.seen if a not in recs]:
@@ -791,6 +1152,7 @@ class Watcher:
             self.recs = {}
             for rec in recs.values():
                 self.arrive(rec)
+            self.last = now_ms()
             self.store()
 
     def arrive(self, rec):
@@ -814,9 +1176,16 @@ class Watcher:
         self.sender.cancel(address, "blocked")
         if address not in self.sender.jobs:
             self.told.pop(address, None)
+            self.began.pop(address, None)
 
     def apply(self, ev):
+        if ev.get("type") == "doc":
+            # Another machine's cards are on that machine, for its own notifier.
+            if self.cards and not ev.get("machine") and (ev.get("data") or {}).get("name") == REVIEWS:
+                self.cards.changed()
+            return
         with self.lock:
+            self.last = now_ms()
             addr, typ, data = ev.get("terminal"), ev.get("type"), ev.get("data")
             data = data if isinstance(data, dict) else {}
             if typ in ("created", "restarted") and data.get("address"):
@@ -847,15 +1216,28 @@ class Watcher:
 
     def change(self, rec, before, gap=False):
         address = rec["address"]
-        self.seen[address] = mark(rec)
-        kind = self.news(rec, before, self.seen[address], gap)
+        now = self.seen[address] = mark(rec)
+        self.note_beginning(rec, before, now, gap)
+        kind = self.news(rec, before, now, gap)
         if kind:
-            self.sender.put(Job(kind, rec, check_age=kind == "done" and gap and is_old(rec)))
+            self.sender.put(Job(kind, address, rec, check_age=kind == "done" and gap and is_old(rec),
+                                began=self.began.get(address), heard=self.cards.heard if self.cards else 0))
             return
         if self.seen[address].word not in WAITING:
             self.sender.cancel(address, "blocked")
         if address not in self.sender.jobs:
             self.told[address] = self.seen[address]
+
+    def note_beginning(self, rec, before, now, gap):
+        """A piece of work goes on while the agent waits for you, so "blocked" doesn't begin one."""
+        address = rec["address"]
+        if before.word in BUSY:
+            if gap and now.turn > before.turn + 1:
+                self.began[address] = self.last  # it did more than finish that work while we weren't listening
+            elif address not in self.began:
+                self.began[address] = rec.get("status_ms") or now_ms()
+        elif now.word in BUSY or gap and now.turn > before.turn:
+            self.began[address] = self.last if gap else now_ms()
 
     def news(self, rec, before, now, gap):
         """The push this change deserves: "blocked", "done" or None."""
@@ -923,6 +1305,8 @@ def run():
     sender = Sender(apns, cfg, core)
     watcher = Watcher(sender, cfg, core)  # lives on when `hc events` ends, to compare
     sender.start()
+    if watcher.cards:
+        watcher.cards.start()
     log(f"herdr-notify {VERSION}")
     while True:
         log("following hc events")
