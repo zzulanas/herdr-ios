@@ -61,7 +61,8 @@ struct ChatView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
                 if att == .blocked { BlockedCard(address: address) }
-                ChatComposer(address: address, working: att == .working)
+                ChatComposer(address: address, working: att == .working,
+                             waiting: AgentSend.isWaitingOnChoice(rec?.statusWord))
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
@@ -572,44 +573,56 @@ private struct BlockedCard: View {
 private struct ChatComposer: View {
     let address: String
     let working: Bool
+    /// The agent has a dialog up: the core refuses text, so don't offer to send any.
+    let waiting: Bool
     @Environment(AppStore.self) private var store
     @State private var draft = ""
     @State private var sending = false
     @FocusState private var focused: Bool
 
     var body: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Message \(store.displayName(of: address))", text: $draft, axis: .vertical)
-                    .font(HF.ui(15.5))
-                    .lineLimit(1...6)
-                    .focused($focused)
-                    .accessibilityIdentifier("composer")
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
-                if working && draft.isEmpty {
-                    Button(action: stop) {
-                        Image(systemName: "stop.fill").font(.system(size: 15, weight: .bold)).frame(width: 46, height: 46)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(HC.blocked)
-                    .contentShape(.circle)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .accessibilityLabel("Stop")
-                } else {
-                    Button(action: send) {
-                        Group {
-                            if sending { ProgressView().tint(HC.accentFg) }
-                            else { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)) }
+        VStack(spacing: 6) {
+            if waiting {
+                Text("Answer the question before sending a message.")
+                    .font(HF.ui(12.5)).foregroundStyle(HC.muted)
+                    .accessibilityIdentifier("composer-reason")
+            }
+            GlassEffectContainer(spacing: 8) {
+                HStack(alignment: .bottom, spacing: 8) {
+                    TextField("Message \(store.displayName(of: address))", text: $draft, axis: .vertical)
+                        .font(HF.ui(15.5))
+                        .lineLimit(1...6)
+                        .focused($focused)
+                        .accessibilityIdentifier("composer")
+                        .padding(.horizontal, 16).padding(.vertical, 12)
+                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
+                        .disabled(waiting)
+                        .opacity(waiting ? 0.55 : 1)
+                    if working && draft.isEmpty {
+                        Button(action: stop) {
+                            Image(systemName: "stop.fill").font(.system(size: 15, weight: .bold)).frame(width: 46, height: 46)
                         }
-                        .frame(width: 46, height: 46)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(HC.blocked)
+                        .contentShape(.circle)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .accessibilityLabel("Stop")
+                    } else {
+                        Button(action: send) {
+                            Group {
+                                if sending { ProgressView().tint(HC.accentFg) }
+                                else { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)) }
+                            }
+                            .frame(width: 46, height: 46)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(HC.accentFg)
+                        .contentShape(.circle)
+                        .glassEffect(.regular.tint(HC.accent).interactive(), in: .circle)
+                        .disabled(waiting || sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .opacity(waiting ? 0.4 : 1)
+                        .accessibilityLabel("Send")
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(HC.accentFg)
-                    .contentShape(.circle)
-                    .glassEffect(.regular.tint(HC.accent).interactive(), in: .circle)
-                    .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityLabel("Send")
                 }
             }
         }
@@ -624,18 +637,15 @@ private struct ChatComposer: View {
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending else { return }
+        guard !text.isEmpty, !sending, !waiting else { return }
         sending = true
         Task {
-            do {
-                try await store.send(address, text: text)
-                if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            } catch {
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
-                store.toast("Not sent", body: "\(error.localizedDescription). Your text is still in the box.", level: "error")
-            }
+            var failure: Error?
+            do { try await store.send(address, text: text) } catch { failure = error }
             sending = false
+            let outcome = AgentSend.outcome(of: failure)
+            if !outcome.keepsDraft, draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
+            store.report(outcome, sendingTo: address)
         }
     }
 
