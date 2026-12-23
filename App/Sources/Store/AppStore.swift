@@ -35,7 +35,9 @@ final class AppStore {
     var phase: ConnectionPhase = .idle {
         didSet {
             // Later, not from inside the connect code that set it.
-            if pendingOpen != nil, phase != oldValue { Task { settlePendingOpen() } }
+            guard pendingOpen != nil, phase != oldValue else { return }
+            listedMachines = nil        // another core may answer next, with other machines by the same names
+            Task { settlePendingOpen() }
         }
     }
     var hello: HelloInfo?
@@ -664,10 +666,12 @@ final class AppStore {
             break
         case .askForMachines:
             settling = Task {
-                // No answer (an older core, a slow link): go on without; the saved machines are still there.
-                let r = try? await call("machine.list", [:])
-                guard !Task.isCancelled, hello?.coreID == core else { return }
-                listedMachines = HerdrClient.listedMachines(r ?? .null)
+                var reply = JSONValue.null, failure: Error?
+                do { reply = try await call("machine.list", [:]) } catch { failure = error }
+                if PendingOpen.lookup(failure) == .noAnswer { await waitForLostLink() }
+                guard !Task.isCancelled, phase == .connected, hello?.coreID == core else { return }
+                // Refused (an older core), or still no answer: go on with the saved machines alone.
+                listedMachines = HerdrClient.listedMachines(reply)
                 settlePendingOpen()
             }
         case .connect(let id):
@@ -680,18 +684,19 @@ final class AppStore {
             settling = Task {
                 var failure: Error?
                 do { _ = try await call("terminal.get", ["terminal": .string(address)]) } catch { failure = error }
-                guard !Task.isCancelled, hello?.coreID == core else { return }
+                if PendingOpen.lookup(failure) == .noAnswer { await waitForLostLink() }
+                guard !Task.isCancelled, phase == .connected, hello?.coreID == core else { return }
+                let machine = AgentAddress(tap.address).machine ?? tap.name ?? machineName(of: address)
                 switch PendingOpen.lookup(failure) {
                 case .there:
                     dropPendingOpen()
                     opening = address
                 case .gone:
-                    giveUp("That agent is gone", "It isn't running on \(tap.name ?? machineName(of: address)) any more.")
+                    giveUp("That agent is gone", "It isn't running on \(machine) any more.")
                 case .unreachable:
-                    giveUp("Couldn't open that agent", "\(machineTitle) can't reach \(tap.name ?? machineName(of: address)) right now.")
+                    giveUp("Couldn't open that agent", "\(machineTitle) can't reach \(machine) right now.")
                 case .noAnswer:
-                    // A lost link comes back and this runs again. One that's still up just didn't answer.
-                    if phase == .connected { giveUp("Couldn't open that agent", "No answer from \(machineTitle). Tap it again.") }
+                    giveUp("Couldn't open that agent", "No answer from \(machineTitle). Tap it again.")
                 }
             }
         case .unknownMachine(let unsure):
@@ -701,6 +706,10 @@ final class AppStore {
                 : "It's on \(name), which isn't one of your machines here.")
         }
     }
+
+    /// A call for a tap got no answer. If the link is dead, that shows within seconds; the change
+    /// of `phase` cancels the caller, and the tap is decided again once it's back.
+    private func waitForLostLink() async { try? await Task.sleep(for: .seconds(6)) }
 
     private func giveUp(_ title: String, _ body: String) {
         dropPendingOpen()
