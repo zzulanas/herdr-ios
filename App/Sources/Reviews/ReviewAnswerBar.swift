@@ -12,6 +12,7 @@ struct ReviewAnswerBar: View {
     var agent: String?
     @Environment(AppStore.self) private var store
     @Environment(Navigator.self) private var nav
+    @Environment(ReviewPresenter.self) private var presenter
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var writing = false
     @State private var copied = false
@@ -217,8 +218,10 @@ struct ReviewAnswerBar: View {
     private func label(_ s: String) -> some View {
         Text(s).font(HF.ui(13, .semibold, relativeTo: .footnote)).foregroundStyle(HC.muted).fixedSize(horizontal: false, vertical: true)
     }
-    private func comment(_ s: String, lines: Int) -> some View {
-        Text(verbatim: s).font(HF.ui(14.5)).foregroundStyle(HC.fg).lineLimit(lines).textSelection(.enabled)
+    private func comment(_ s: String, _ title: String, lines: Int) -> some View {
+        ReviewComment(text: s, lines: typeSize.isAccessibilitySize ? 3 : lines) {
+            presenter.comment = .init(title: title, text: s, core: place.core)
+        }
     }
 
     private func statusPanel(_ s: Status) -> some View {
@@ -237,7 +240,7 @@ struct ReviewAnswerBar: View {
             if let quote = s.quote {
                 VStack(alignment: .leading, spacing: 3) {
                     if s.dropped != nil { label("The saved comment:") }
-                    comment(quote, lines: s.dropped == nil ? 8 : 5)
+                    comment(quote, "Saved comment", lines: s.dropped == nil ? 8 : 5)
                 }
             }
             if let dropped = s.dropped {
@@ -250,7 +253,7 @@ struct ReviewAnswerBar: View {
                             .padding(.vertical, 8).contentShape(.rect).buttonStyle(.plain)
                             .accessibilityLabel(copied ? "Copied your comment" : "Copy your comment")
                     }
-                    comment(dropped, lines: 5)
+                    comment(dropped, "Not saved", lines: 5)
                 }
             }
             if s.again != nil || agent != nil {

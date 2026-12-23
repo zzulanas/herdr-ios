@@ -9,7 +9,7 @@ import HerdrKit
 /// "answered" (three, all answered), "empty", "newer" (an index for a newer app), "slow", "offline", "unloaded" (offline, nothing
 /// saved), or what's wrong with every card: "cut", "missing", "deleted", "unreadable". Unset: no index.
 ///
-/// HERDR_DEMO_ANSWER picks how answering goes: "elsewhere" (another phone is a moment faster, with a comment), "elsewhere-approved" (with an approval), "dialog" (the core
+/// HERDR_DEMO_ANSWER picks how answering goes: "elsewhere" (another phone is a moment faster, with a comment), "elsewhere-long" (a comment that turns around at its end), "elsewhere-approved" (with an approval), "dialog" (the core
 /// refuses the first message: the agent has a dialog up), "no-reply" (to the message), "save-no-reply" (to the first
 /// save, which did work), "later" (another agent runs in the terminal now), "no-status" (the agent reports none), "slow". Unset: it works.
 /// HERDR_DEMO_ANSWER_LOG: a file on the Mac that gets a line of JSON for each call to save an answer, answer saved and message typed.
@@ -111,7 +111,11 @@ enum DemoReviews {
         guard let input else { return there(card) ?? json(["k": "none"]) }
         calls += 1
         log("save", String(decoding: input, as: UTF8.self))
-        if answering == "elsewhere" { saved[card] = Data(#"{"verdict": "comment", "text": "Looks good, but wait for Monday.", "at": \#(Int(started.timeIntervalSince1970) - 120)}"#.utf8) }
+        if answering.hasPrefix("elsewhere"), answering != "elsewhere-approved" {
+            let long = "Looks good, and thank you for the pictures. " + String(repeating: "The totals are right on the cart page and in the summary. ", count: 8) + "But don't ship it before Monday."
+            let text = answering == "elsewhere-long" ? long : "Looks good, but wait for Monday."
+            saved[card] = Data(#"{"verdict": "comment", "text": "\#(text)", "at": \#(Int(started.timeIntervalSince1970) - 120)}"#.utf8)
+        }
         if answering == "elsewhere-approved" { saved[card] = Data(#"{"verdict": "approve", "text": "", "at": \#(Int(started.timeIntervalSince1970) - 120)}"#.utf8) }
         let earlier = there(card)
         if earlier == nil {

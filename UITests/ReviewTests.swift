@@ -317,6 +317,7 @@ final class ReviewTests: XCTestCase {
         let tops = inOrder.map(\.frame.minY)
         XCTAssertEqual(tops, tops.sorted(), "a text is under the wrong label")
         saveShot(app, "answer-elsewhere", in: self)
+        XCTAssertFalse(app.buttons["Show the whole comment"].exists, "nothing is cut")
         app.buttons["Copy your comment"].tap()
         XCTAssertTrue(app.buttons["Copied your comment"].waitForExistence(timeout: 5))
         XCTAssertEqual(reached("saved"), [])
@@ -332,6 +333,27 @@ final class ReviewTests: XCTestCase {
         XCTAssertFalse(text(app, "Your comment").exists)
         saveShot(app, "answer-elsewhere-commented", in: self)
         XCTAssertEqual(reached("typed"), [])
+    }
+
+    /// It begins with "Looks good" and ends with "don't ship it".
+    func testALongCommentOpensWhole() {
+        let app = launchToAnswer("elsewhere-long")
+        app.buttons["Approve"].tap()
+        let all = app.buttons["Show the whole comment"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10), "it's cut, and there is no way to the rest")
+        saveShot(app, "answer-elsewhere-long", in: self)
+        let cut = text(app, "Looks good, and thank you").frame.height
+        all.tap()
+        let whole = app.staticTexts["whole-comment"]
+        XCTAssertTrue(whole.waitForExistence(timeout: 5), "it didn't open")
+        sleep(1)
+        XCTAssertTrue(whole.label.hasSuffix("But don't ship it before Monday."))
+        XCTAssertGreaterThan(whole.frame.height, cut + 40, "it's cut here too")
+        XCTAssertLessThan(whole.frame.maxY, app.windows.firstMatch.frame.maxY, "its end isn't in view")
+        saveShot(app, "answer-whole-comment", in: self)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(whole.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(text(app, "Another answer was there first").exists)
     }
 
     func testBothApproved() {
@@ -484,6 +506,7 @@ final class ReviewTests: XCTestCase {
     func testLargeTextWhenAnAnswerIsUnsure() {
         expectLarge("elsewhere", "Another answer was there first", "elsewhere", comment: "Ship it, but only after the release notes are done.",
                     also: ["Looks good, but wait for Monday.", "Your comment, not saved:", "Ship it, but only"], button: "review-terminal")
+        expectLarge("elsewhere-long", "Another answer was there first", "elsewhere-long", also: ["Looks good, and thank you"], button: "Show the whole comment")
         expectLarge("no-reply", "may or may not have been told", "no-reply")
         expectLarge("save-no-reply", "This may not be saved", "save-no-reply", button: "Try again")
         expectLarge("", "to read your comment", "commented", comment: "Wait for Monday")
