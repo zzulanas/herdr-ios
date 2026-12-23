@@ -6,17 +6,6 @@ import HerdrKit
 // against these signatures in parallel: implement the bodies, add API freely,
 // but do not rename or remove anything here.
 
-/// Where to connect. Persisted in UserDefaults (the key lives in the Keychain).
-struct MachineConfig: Codable, Hashable, Identifiable {
-    var id: UUID = UUID()
-    var label: String = ""
-    var host: String = ""
-    var port: Int = 22
-    var user: String = ""
-    /// Optional password; nil = use the app's Ed25519 key.
-    var usePassword: Bool = false
-}
-
 enum ConnectionPhase: Equatable {
     case idle
     case connecting(String)            // human step: "Opening SSH", "Saying hello"...
@@ -43,7 +32,12 @@ final class AppStore {
     // MARK: Connection
     var machines: [MachineConfig] = [] { didSet { persistMachines() } }
     var activeMachineID: UUID? { didSet { persistMachines() } }
-    var phase: ConnectionPhase = .idle
+    var phase: ConnectionPhase = .idle {
+        didSet {
+            // Later, not from inside the connect code that set it.
+            if pendingOpen != nil, phase != oldValue { Task { settlePendingOpen() } }
+        }
+    }
     var hello: HelloInfo?
     /// Last stderr from the remote, for the failure screen.
     var diagnostics: String = ""
@@ -66,7 +60,9 @@ final class AppStore {
         var id = UUID(); var title: String; var body: String?; var level: String = "info"
         /// Terminal the toast is about: tapping it opens that terminal.
         var address: String? = nil
-            /// Seconds on screen; nil = the level's default.
+        /// The core that `address` is on.
+        var core: String? = nil
+        /// Seconds on screen; nil = the level's default.
         var duration: Double? = nil
     }
     var toasts: [Toast] = []
@@ -75,8 +71,15 @@ final class AppStore {
     private var pending = PendingInput()
     private func place(_ address: String) -> PendingInput.Place { .init(machine: activeMachineID, address: address) }
 
-    /// A terminal the UI should open (tapped alert); the navigator clears it.
-    var pendingOpen: String?
+    /// The tapped push or alert whose agent isn't open yet; it waits for the right machine.
+    private(set) var pendingOpen: PendingOpen?
+    /// Goes up with each tap, so sheets get out of its way.
+    private(set) var taps = 0
+    /// Where the tap led: a terminal here that the UI should open; the navigator clears it.
+    var opening: String?
+    /// The machines the connected core has added (core id -> its name), as asked for the current tap.
+    @ObservationIgnored private var listedMachines: [String: String]?
+    @ObservationIgnored private var settling: Task<Void, Never>?
 
     /// Attention words and seen state (SPEC §5), persisted per machine.
     private(set) var attentionState = AttentionTracker()
@@ -152,6 +155,7 @@ final class AppStore {
             if returned, debugReturned() { return }
             #endif
             send(.foreground)
+            followTap()
         case .background:
             sceneActive = false
             saveAttentionNow()
@@ -165,6 +169,10 @@ final class AppStore {
 
     func connect(to machine: MachineConfig, trigger: ConnectionMachine.Trigger = .user) {
         if !machines.contains(where: { $0.id == machine.id }) { machines.append(machine) }
+        if activeMachineID != machine.id { dropPendingOpen() }      // they chose another machine
+        #if DEBUG
+        if demoConnect(to: machine) { return }
+        #endif
         if activeMachineID != machine.id {
             send(.disconnect)
             flushAttentionSave()
@@ -177,35 +185,88 @@ final class AppStore {
 
     func reconnect() {
         guard let m = currentMachine() else { return }
+        #if DEBUG
+        if demoConnect(to: m) { return }
+        #endif
         send(.retry(target(for: m)))
     }
 
     func disconnect() {
+        dropPendingOpen()
         send(.disconnect)
     }
 
     func saveMachine(_ m: MachineConfig, password: String?) {
         let old = machines.first { $0.id == m.id }
+        // The form has a copy from when it was opened. Another host, port or user may be another box.
+        var m = m
+        m.coreID = old.flatMap { $0.samePlace(as: m) ? $0.coreID : nil }
         if let i = machines.firstIndex(where: { $0.id == m.id }) { machines[i] = m } else { machines.append(m) }
         if let password { KeyStore.setPassword(password, for: m.id) }
         if activeMachineID == nil { activeMachineID = m.id }
         // Possibly another box, also when it isn't the active one: unsent text was for the old one's agents.
-        if let old, (old.host, old.port, old.user) != (m.host, m.port, m.user) { pending.forget(machine: m.id) }
+        if let old, !old.samePlace(as: m) { forgetBox(of: old) }
         // Changed where/how we connect: reconnect with the new settings.
         guard m.id == activeMachineID, let old, old != m, link.target != nil else { return }
-        if (old.host, old.port, old.user) != (m.host, m.port, m.user) {
+        if !old.samePlace(as: m) {
             // Possibly another box: nothing from the old session (terminals, seen
             // state, `hello`, which keeps failed connects retrying) applies to it.
             send(.disconnect)
-            saveAttentionTask?.cancel(); saveAttentionTask = nil
-            defaults.removeObject(forKey: "attention." + m.id.uuidString)
             clearLiveState()
         }
         connect(to: m)
     }
 
+    /// What is saved about the box behind `m`, when another one may answer or has answered there.
+    private func forgetBox(of m: MachineConfig) {
+        pending.forget(machine: m.id)
+        Push.shared.forget(m)
+        if m.id == activeMachineID {
+            saveAttentionTask?.cancel(); saveAttentionTask = nil
+            home = "~"
+        }
+        for k in ["attention.", "home."] { defaults.removeObject(forKey: k + m.id.uuidString) }
+    }
+
+    /// The core that answered at `m` says who it is. Call before anything of it is taken in.
+    private func identify(_ core: String, at m: MachineConfig) {
+        guard !core.isEmpty, let i = machines.firstIndex(where: { $0.id == m.id }) else { return }
+        let before = machines[i]
+        if before.coreID != core { machines[i].coreID = core }
+        // `hello` too: the settings may have changed since that session.
+        guard [before.coreID, hello?.coreID].contains(where: { $0 != nil && $0 != "" && $0 != core }) else { return }
+        forgetBox(of: before)
+        clearLiveState()
+    }
+
+    /// Removing `m` can't take this phone's push token off its box, and pushes may come from it.
+    func pushesOutlive(_ m: MachineConfig) -> Bool {
+        Push.shared.mayBeRegistered(on: m) && !canUnregister(m) && !sharesBox(m)
+    }
+    private func canUnregister(_ m: MachineConfig) -> Bool { m.id == activeMachineID && phase == .connected && client != nil }
+    /// Another saved machine is the same box, and still wants its pushes.
+    private func sharesBox(_ m: MachineConfig) -> Bool {
+        m.coreID != nil && machines.contains { $0.id != m.id && $0.coreID == m.coreID }
+    }
+
+    /// Takes this phone off the box over the open connection, which the caller is about to let go of.
+    private func unregisterPushes(from m: MachineConfig) {
+        guard canUnregister(m), !sharesBox(m), let c = client else { return }
+        let name = machineTitle, registered = Push.shared.mayBeRegistered(on: m)
+        c.onDisconnect = nil
+        client = nil        // so that disconnecting doesn't close it under the call
+        Task {
+            let r = try? await c.exec(argv: Push.shared.removeCommand, timeout: 8)
+            c.close()
+            if r?.code != 0, registered { toast("Notifications stay on", body: Self.pushesGoOn(name), level: "warning", address: nil, duration: 10) }
+        }
+    }
+    static func pushesGoOn(_ name: String) -> String { "Notifications from \(name) will keep coming until you turn them off on that machine." }
+
     func removeMachine(_ id: UUID) {
         guard let m = machines.first(where: { $0.id == id }) else { return }
+        unregisterPushes(from: m)
+        if !sharesBox(m) { Push.shared.forget(m) }
         if id == activeMachineID {
             disconnect()
             saveAttentionTask?.cancel(); saveAttentionTask = nil
@@ -253,7 +314,9 @@ final class AppStore {
 
     func spaceName(_ s: SpaceRef) -> String {
         let first = s.tabs.lazy.flatMap(\.panes).compactMap(\.terminal).first
-        return Names.spaceName(s, firstTerminalCwd: first.flatMap { terminals[$0]?.cwd }.flatMap { $0.isEmpty ? nil : $0 }, home: home)
+        // Only this core's home is known: another machine's folder goes by its own name.
+        let here = first.map { AgentAddress($0).machine == nil } ?? true
+        return Names.spaceName(s, firstTerminalCwd: first.flatMap { terminals[$0]?.cwd }.flatMap { $0.isEmpty ? nil : $0 }, home: here ? home : "~")
     }
     func tabName(_ t: TabRef, index: Int) -> String { Names.tabName(t, index: index) }
 
@@ -454,10 +517,11 @@ final class AppStore {
     func submitDraft(_ address: String, streamLive: Bool = false, type: ([UInt8]) -> Void = { _ in }) {
         let at = place(address)
         let text = draft(for: address).trimmingCharacters(in: .whitespacesAndNewlines)
+        let machine = machineName(of: address)
         guard !text.isEmpty, !pending.isSending(at: at) else { return }
         func finish(_ outcome: AgentSend.Outcome) {
             if !outcome.keepsDraft, pending.draft(at: at)?.trimmingCharacters(in: .whitespacesAndNewlines) == text { pending.setDraft("", at: at) }
-            report(outcome, sendingTo: address)
+            report(outcome, sendingTo: address, on: machine)
         }
         let program = ProgramCatalog.info(programKey(of: address))?.isAgent ?? false
         let route = AgentSend.route(record: terminals[address], agentProgram: program,
@@ -497,6 +561,7 @@ final class AppStore {
     func answer(_ dialog: AgentDialog, with key: String, on address: String) -> Bool {
         let at = place(address)
         guard let id = pending.beginKey(key, for: dialog, at: at, now: ProcessInfo.processInfo.systemUptime) else { return false }
+        let machine = machineName(of: address)      // now: another one may be active when the call ends
         Task {
             var failure: Error?
             do { try await keys(address, [key]) } catch { failure = error }
@@ -506,7 +571,7 @@ final class AppStore {
             switch outcome {
             case .sent: break
             case .maybeSent:
-                toast("May have been sent", body: "No answer from \(machineTitle). Check the terminal before answering again.", level: "error")
+                toast("May have been sent", body: "No answer from \(machine). Check the terminal before answering again.", level: "error")
             default:
                 toast("Not sent", body: failure?.localizedDescription, level: "error")
             }
@@ -530,16 +595,22 @@ final class AppStore {
 
     // MARK: For mods
     func exec(argv: [String], cwd: String?, on: String?, timeout: Int, input: Data?) async throws -> ExecResult {
-        try await connectedClient().exec(argv: argv, cwd: cwd, on: on, timeout: timeout, input: input)
+        #if DEBUG
+        if Self.isDemo, let r = demoExec(argv) { return r }
+        #endif
+        return try await connectedClient().exec(argv: argv, cwd: cwd, on: on, timeout: timeout, input: input)
     }
     func call(_ method: String, _ params: JSONValue) async throws -> JSONValue {
-        try await connectedClient().call(method, params)
+        #if DEBUG
+        if Self.isDemo { return try demoCall(method) }
+        #endif
+        return try await connectedClient().call(method, params)
     }
     func toast(_ title: String, body: String? = nil, level: String = "info") {
         toast(title, body: body, level: level, address: nil, duration: nil)
     }
     func toast(_ title: String, body: String?, level: String, address: String?, duration: Double?) {
-        toasts.append(Toast(title: title, body: body, level: level, address: address, duration: duration))
+        toasts.append(Toast(title: title, body: body, level: level, address: address, core: address == nil ? nil : hello?.coreID, duration: duration))
         if toasts.count > 8 { toasts.removeFirst(toasts.count - 8) }
     }
 
@@ -551,6 +622,89 @@ final class AppStore {
         // Terminals stay current through the event stream; the doc is the one worth re-reading.
         guard let d = try? await c.docGet(HerdrKit.Layout.docName), gen == generation else { return }
         applyDoc(d)
+    }
+
+    // MARK: Opening what was tapped
+
+    /// Someone tapped a push, or an alert in the app: open its agent, wherever it is.
+    func open(_ tap: PendingOpen) {
+        pendingOpen = tap
+        opening = nil
+        listedMachines = nil
+        taps += 1
+        followTap()
+    }
+
+    /// Not before the app is in front: a push's tap comes a moment earlier, and a dial begun then
+    /// would be replaced when `link` hears `.foreground`.
+    private func followTap() {
+        guard pendingOpen != nil, sceneActive else { return }
+        settlePendingOpen()
+        // Disconnected by hand, or not begun yet: the tap asks for the connection. A link that was only
+        // suspended is `.idle` to the views too, but comes back by itself.
+        if pendingOpen != nil, phase == .idle, link.state == .idle { reconnect() }
+    }
+
+    private func dropPendingOpen() {
+        pendingOpen = nil
+        settling?.cancel(); settling = nil
+    }
+
+    /// Takes the next step to the tapped agent. `PendingOpen.next` decides; this carries it out.
+    private func settlePendingOpen() {
+        guard let tap = pendingOpen else { return }
+        settling?.cancel(); settling = nil
+        let core = hello?.coreID
+        switch tap.next(.init(machines: machines, active: activeMachineID, core: core, connected: phase == .connected,
+                              terminals: Set(terminals.keys), listed: listedMachines)) {
+        case .open(let address):
+            dropPendingOpen()
+            opening = address
+        case .wait:
+            break
+        case .askForMachines:
+            settling = Task {
+                // No answer (an older core, a slow link): go on without; the saved machines are still there.
+                let r = try? await call("machine.list", [:])
+                guard !Task.isCancelled, hello?.coreID == core else { return }
+                listedMachines = HerdrClient.listedMachines(r ?? .null)
+                settlePendingOpen()
+            }
+        case .connect(let id):
+            guard let m = machines.first(where: { $0.id == id }) else { return }
+            listedMachines = nil
+            connect(to: m)
+            pendingOpen = tap       // changing machines drops it; this change is for it
+        case .missing(let address):
+            // Our list may be behind (just back from the background): ask the core itself.
+            settling = Task {
+                var failure: Error?
+                do { _ = try await call("terminal.get", ["terminal": .string(address)]) } catch { failure = error }
+                guard !Task.isCancelled, hello?.coreID == core else { return }
+                switch PendingOpen.lookup(failure) {
+                case .there:
+                    dropPendingOpen()
+                    opening = address
+                case .gone:
+                    giveUp("That agent is gone", "It isn't running on \(tap.name ?? machineName(of: address)) any more.")
+                case .unreachable:
+                    giveUp("Couldn't open that agent", "\(machineTitle) can't reach \(tap.name ?? machineName(of: address)) right now.")
+                case .noAnswer:
+                    // A lost link comes back and this runs again. One that's still up just didn't answer.
+                    if phase == .connected { giveUp("Couldn't open that agent", "No answer from \(machineTitle). Tap it again.") }
+                }
+            }
+        case .unknownMachine(let unsure):
+            let name = tap.name ?? "a machine Herdr doesn't know"
+            giveUp("Can't open that agent", unsure
+                ? "It's on \(name). Connect to that machine once, so Herdr knows it next time."
+                : "It's on \(name), which isn't one of your machines here.")
+        }
+    }
+
+    private func giveUp(_ title: String, _ body: String) {
+        dropPendingOpen()
+        toast(title, body: body, level: "warning", address: nil, duration: 8)
     }
 
     // MARK: - Connect pipeline
@@ -692,6 +846,7 @@ final class AppStore {
             let info = try await c.connect()
             guard gen == generation else { c.close(); return }
             mark(.hello, gen: gen)
+            identify(info.coreID, at: m)
             hello = info
             diagnostics = ""
 
@@ -810,7 +965,7 @@ final class AppStore {
         client = nil
     }
 
-    private func clearLiveState() {
+    func clearLiveState() {
         terminals = [:]; doc = LayoutDoc(value: .null, version: 0); spaces = []; hello = nil
         attentionState = AttentionTracker()
     }
@@ -882,10 +1037,11 @@ final class AppStore {
         var tracker = attentionState
         let places = alerts ? paneIndex() : [:]
         for t in records where t.isLive {
+            let known = tracker.agents[t.address] != nil
             let prev = tracker.agents[t.address]?.word
             let looking = isLooking(t.address)
             guard tracker.setWord(t.address, t.statusWord, looking: looking, turn: t.turn) else { continue }
-            guard alerts, t.parent == nil, places[t.address] != nil,
+            guard alerts, AttentionTracker.mayAlert(t, placed: places[t.address] != nil, known: known),
                   let alert = AttentionTracker.alert(prev: prev, new: t.statusWord, looking: looking) else { continue }
             raise(alert, for: t.address, place: places[t.address])
         }
@@ -896,6 +1052,15 @@ final class AppStore {
             scheduleAttentionSave()
         }
     }
+
+    #if DEBUG
+    /// Demo data: `record` changed, as an event would say.
+    func demoEvent(_ record: TerminalRecord) {
+        let old = Array(terminals.values)
+        absorb(records: old, alerts: false)
+        absorb(records: old.filter { $0.address != record.address } + [record], alerts: true)
+    }
+    #endif
 
     private func isLooking(_ address: String) -> Bool { sceneActive && visibleTerminal == address }
 
@@ -909,6 +1074,8 @@ final class AppStore {
         if let place, let s = spaces.first(where: { $0.id == place.space }),
            let ti = s.tabs.firstIndex(where: { $0.id == place.tab }) {
             body = "\(spaceName(s)) / \(tabName(s.tabs[ti], index: ti))"
+        } else if let machine = AgentAddress(address).machine {
+            body = "On \(machine)"
         }
         switch alert {
         case .blocked:
@@ -1012,7 +1179,8 @@ final class AppStore {
     /// The selected tab's first terminal's live folder, else the space folder, else home.
     private func startFolder(for space: SpaceRef) -> String {
         let tab = selectedTabBySpace[space.id].flatMap { id in space.tabs.first { $0.id == id } } ?? space.tabs.first
-        if let addr = tab?.panes.compactMap(\.terminal).first, let cwd = terminals[addr]?.cwd, !cwd.isEmpty { return cwd }
+        // A folder on another machine says nothing about this one.
+        if let addr = tab?.panes.compactMap(\.terminal).first, AgentAddress(addr).machine == nil, let cwd = terminals[addr]?.cwd, !cwd.isEmpty { return cwd }
         return space.folder.isEmpty ? home : space.folder
     }
 
@@ -1054,6 +1222,7 @@ final class AppStore {
     // MARK: Persistence
 
     private func persistMachines() {
+        if Self.isDemoMode { return }
         if let d = try? JSONEncoder().encode(machines) { defaults.set(d, forKey: "machines") }
         defaults.set(activeMachineID?.uuidString, forKey: "activeMachine")
     }

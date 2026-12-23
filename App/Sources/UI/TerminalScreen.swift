@@ -84,7 +84,7 @@ struct TerminalTitle: View {
                 StatusMark(attention: att, compact: true)
             }
             if let rec {
-                Text("\(store.tildePath(rec.cwd)) · \(address)")
+                Text("\(store.tildePath(rec.cwd, on: address)) · \(address)")
                     .font(HF.ui(11.5)).foregroundStyle(HC.dim).lineLimit(1)
             }
         }
@@ -123,7 +123,7 @@ private struct TerminalMenu: View {
                 }
             }
         } message: {
-            Text("The program stops on \(store.machineTitle).")
+            Text("The program stops on \(store.machineName(of: address)).")
         }
     }
 

@@ -48,7 +48,7 @@ struct RootView: View {
         .onChange(of: editingMachine) { formEdited = false }
         // The form would cover what the person came for: the agent a push opens, or a
         // connection that came back by itself. With edits in it, it stays.
-        .onChange(of: store.pendingOpen) { _, a in if a != nil, !formEdited { editingMachine = false } }
+        .onChange(of: store.taps) { if !formEdited { editingMachine = false } }
         .onChange(of: store.phase) { _, p in if p == .connected, !formEdited { editingMachine = false } }
         .overlay(alignment: .top) { ToastOverlay() }
         .sensoryFeedback(trigger: alertingCount) { old, new in new > old ? .warning : nil }
@@ -88,7 +88,7 @@ struct ToastOverlay: View {
                         .onTapGesture {
                             withAnimation(.smooth) { store.toasts.removeAll { $0.id == toast.id } }
                             // An agent alert opens that agent.
-                            if let a = toast.address { store.pendingOpen = a }
+                            if let a = toast.address { store.open(PendingOpen(core: toast.core, address: a)) }
                         }
                         .accessibilityAddTraits(toast.address != nil ? .isButton : [])
                         .accessibilityHint(toast.address != nil ? "Opens the agent" : "")

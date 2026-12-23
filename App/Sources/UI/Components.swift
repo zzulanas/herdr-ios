@@ -132,7 +132,8 @@ struct AgentRowView: View {
     var indent = false
     /// Names the parent of a sub-agent that isn't listed under it.
     var parentName: String? = nil
-    var machine: String? = nil
+    /// The other machine it runs on, by the connected core's name for it.
+    private var machine: String? { AgentAddress(row.address).machine }
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -176,6 +177,8 @@ struct AgentRowView: View {
     @ViewBuilder private var parentLine: some View {
         if let parentName {
             Text("Sub-agent of \(parentName)").font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.muted).lineLimit(1)
+        } else if let machine, !indent {
+            Text("On \(machine)").font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.muted).lineLimit(1)
         }
     }
 
@@ -193,7 +196,7 @@ struct AgentRowView: View {
             }
             StatusMark(attention: row.attention)
         }
-        .frame(minHeight: indent ? 38 : parentName != nil ? 52 : HM.rowHeight)
+        .frame(minHeight: indent ? 38 : parentName != nil || machine != nil ? 52 : HM.rowHeight)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
@@ -278,7 +281,8 @@ extension AppStore {
     }
 
     /// Haptic and toast for a finished send from a composer, which kept its draft unless it was sent.
-    func report(_ outcome: AgentSend.Outcome, sendingTo address: String) {
+    /// `machine`: the one it was sent to, which may not be the active one any more.
+    func report(_ outcome: AgentSend.Outcome, sendingTo address: String, on machine: String) {
         let (title, body): (String, String)
         switch outcome {
         case .sent:
@@ -287,9 +291,9 @@ extension AppStore {
         case .waitingOnChoice:
             (title, body) = ("Not sent", "\(displayName(of: address)) is waiting on a choice. Answer that first; your text is still in the box.")
         case .notConnected:
-            (title, body) = ("Not sent", "Not connected to \(machineTitle). Your text is still in the box.")
+            (title, body) = ("Not sent", "Not connected to \(machine). Your text is still in the box.")
         case .maybeSent:
-            (title, body) = ("May have been sent", "No answer from \(machineTitle). Check before sending again; your text is still in the box.")
+            (title, body) = ("May have been sent", "No answer from \(machine). Check before sending again; your text is still in the box.")
         case .notSent(let why):
             (title, body) = ("Not sent", "\(why). Your text is still in the box.")
         }
@@ -304,13 +308,13 @@ extension AppStore {
         return ProgramGuess.key(statusApp: rec.statusApp, argv: rec.argv)
     }
 
-    /// Folder shortened with ~ (SPEC §5 folderName semantics, full path form).
-    func tildePath(_ path: String) -> String {
-        guard !path.isEmpty else { return "~" }
-        if path == home { return "~" }
-        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
-        return path
-    }
+    /// The machine a terminal runs on, to show.
+    func machineName(of address: String) -> String { AgentAddress(address).machine ?? machineTitle }
+
+    /// A folder of the active machine, shortened with ~ (SPEC §5 folderName semantics, full path form).
+    func tildePath(_ path: String) -> String { tildePath(path, on: "") }
+    /// The same for a folder of the machine that `address` is on.
+    func tildePath(_ path: String, on address: String) -> String { AgentAddress(address).shortened(path, home: home) }
 }
 
 /// Lightweight program identity used when the store has no answer (SPEC §5 Program identity).

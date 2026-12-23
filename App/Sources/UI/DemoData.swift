@@ -21,11 +21,12 @@ extension AppStore {
     static var isDemo: Bool { ProcessInfo.processInfo.environment["HERDR_DEMO"] == "1" }
 
     /// HERDR_DEBUG_ON_RETURN, for UI tests of coming back to the app: "demo" makes the
-    /// reconnect succeed (with demo data); a terminal address stands in for tapping its push.
+    /// reconnect succeed (with demo data); anything else stands in for tapping a push: its
+    /// "herdr" part as JSON, or just the address, as the first notifier sent it.
     func debugReturned() -> Bool {
         guard let what = ProcessInfo.processInfo.environment["HERDR_DEBUG_ON_RETURN"] else { return false }
         if what == "demo" { disconnect(); loadDemo(); return true }
-        pendingOpen = what
+        if let tap = PendingOpen(debug: what) { open(tap) }
         return false
     }
 
@@ -96,8 +97,107 @@ extension AppStore {
         hello = HelloInfo(coreID: "c0ffee42deadbeef", coreName: "my-box", version: "0.1.14", methods: [])
         home = "/home/dev"
         if machines.isEmpty { machines = [MachineConfig(label: "my-box", host: "my-box.local", user: "dev")] }
-        activeMachineID = machines.first?.id
+        if !Self.hasDemoMachines { activeMachineID = machines.first?.id }
+        if Self.hasDemoMachines { addDemoMachines(rec) }
         phase = .connected
+    }
+
+    // MARK: A second machine (HERDR_DEMO_MACHINES=1)
+
+    static var hasDemoMachines: Bool { isDemo && ProcessInfo.processInfo.environment["HERDR_DEMO_MACHINES"] == "1" }
+    private static let otherCore = "0ddba11facade123"
+
+    private typealias Rec = (String, String, String, String?, String?, String?, String?, [String], String?, Int, Int, Int, Double, String?) -> TerminalRecord
+
+    /// my-box, which lists other-box's t4 as other/t4, and other-box itself, saved too. Both have
+    /// a t15. my-box also lists a machine that isn't saved ("third"), and new-box has never connected
+    /// when HERDR_DEMO_MACHINES_NEW=1.
+    private func addDemoMachines(_ rec: Rec) {
+        let env = ProcessInfo.processInfo.environment
+        if !machines.contains(where: { $0.coreID == Self.otherCore }) {
+            machines = [MachineConfig(label: "my-box", host: "my-box.local", user: "dev", coreID: "c0ffee42deadbeef"),
+                        MachineConfig(label: "other-box", host: "other-box.local", user: "dev", coreID: Self.otherCore)]
+            if env["HERDR_DEMO_MACHINES_NEW"] == "1" { machines.append(MachineConfig(label: "new-box", host: "new-box.local", user: "dev")) }
+            activeMachineID = machines[0].id
+            Push.shared.demoRegister(on: Self.otherCore)
+        }
+        let claude = ["claude"], app = "claude-code"
+        if activeMachine?.coreID == Self.otherCore {
+            let space = "sp5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b", tab = "tb99aa88bb77cc66dd55ee44ff33001122"
+            let list = [rec("t15", "Nightly backup check", "/home/dev/backups", space, tab, "blocked", app, claude, nil, 133, 33, 3, 6, nil),
+                        rec("t4", "Index the photo archive", "/home/dev/photos", space, tab, "working", app, claude, nil, 133, 33, 3, 2, nil)]
+            terminals = Dictionary(uniqueKeysWithValues: list.map { ($0.address, $0) })
+            spaces = [SpaceRef(id: space, name: "backups", folder: "/home/dev/backups", tabs: [
+                TabRef(id: tab, name: "", panes: list.map { PaneRef(id: "p" + $0.address, terminal: $0.address, mod: nil, modProps: .null) }),
+            ])]
+            hello = HelloInfo(coreID: Self.otherCore, coreName: "other-box", version: "0.1.14", methods: [])
+        } else {
+            let r = rec("other/t4", "Index the photo archive", "/home/dev/photos", nil, nil, "working", app, claude, nil, 133, 33, 3, 2, nil)
+            terminals[r.address] = r
+            // HERDR_DEBUG_ALERT=1: it needs you, a few seconds later.
+            if env["HERDR_DEBUG_ALERT"] == "1" {
+                Task {
+                    try? await Task.sleep(for: .seconds(5))
+                    guard var o = r.raw.object else { return }
+                    o["status"] = .object(["state": "blocked", "app": .string(app), "msg": ""])
+                    demoEvent(TerminalRecord(raw: .object(o)))
+                }
+            }
+        }
+    }
+
+    private static var demoDials = 0
+    /// Connecting between the demo machines. HERDR_DEBUG_OTHER_BOX: "down" (other-box can't be
+    /// reached) or "down-once" (the first try fails). False: a real connection.
+    func demoConnect(to m: MachineConfig) -> Bool {
+        guard Self.hasDemoMachines else { return false }
+        if activeMachineID != m.id || hello == nil { clearLiveState() }
+        activeMachineID = m.id
+        phase = .connecting("Opening SSH to \(m.host)")
+        Self.demoDials += 1
+        let dial = Self.demoDials
+        let other = ProcessInfo.processInfo.environment["HERDR_DEBUG_OTHER_BOX"]
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard dial == Self.demoDials, activeMachineID == m.id else { return }
+            if m.coreID == Self.otherCore, other == "down" || (other == "down-once" && dial == 1) {
+                phase = .failed("Couldn't reach \(m.host)")
+            } else {
+                loadDemo()
+            }
+        }
+        return true
+    }
+
+    /// The core's answers, as far as opening a tapped agent needs them.
+    func demoCall(_ method: String) throws -> JSONValue {
+        switch method {
+        case "machine.list" where activeMachine?.coreID != Self.otherCore:
+            return ["machines": [["name": "other", "id": .string(Self.otherCore)], ["name": "third", "id": "c0c0a0123456789a"]]]
+        case "machine.list": return ["machines": []]
+        case "terminal.get": throw HerdrError(kind: "not_found", message: "no terminal")
+        default: throw HerdrError.notConnected
+        }
+    }
+
+    /// HERDR_DEBUG_NOTIFIER: what the check of the box's notifier prints ("running" and its VERSION
+    /// line); HERDR_DEBUG_NOTIFIER_BUNDLED: the app's own VERSION line. An update makes them equal.
+    func demoExec(_ argv: [String]) -> ExecResult? {
+        let env = ProcessInfo.processInfo.environment
+        guard let state = env["HERDR_DEBUG_NOTIFIER"], argv.count > 2 else { return nil }
+        var out = ""
+        if argv[2].contains("grep '^VERSION'") { out = Self.demoUpdated ? "running\n" + (env["HERDR_DEBUG_NOTIFIER_BUNDLED"] ?? "") : state }
+        if argv[2].contains("systemctl --user restart") { Self.demoUpdated = true }
+        return ExecResult(code: 0, stdout: Data(out.utf8), stderr: Data(), timedOut: false)
+    }
+    private static var demoUpdated = false
+}
+
+extension PendingOpen {
+    init?(debug s: String) {
+        guard !s.isEmpty else { return nil }
+        if let herdr = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any] { self.init(push: ["herdr": herdr]) }
+        else { self.init(core: nil, address: s) }
     }
 }
 

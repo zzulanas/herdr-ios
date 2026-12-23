@@ -285,6 +285,12 @@ struct FailureView: View {
                     .controlSize(.large)
                 }
                 .padding(.top, 6)
+                // A tapped push can lead here from a machine that works: this is the way back.
+                ForEach(store.machines.filter { $0.id != store.activeMachine?.id }) { m in
+                    Button { store.connect(to: m) } label: { Label("Connect to \(m.label)", systemImage: "arrow.left.arrow.right") }
+                        .buttonStyle(.glass)
+                        .font(HF.ui(15, .medium))
+                }
                 if store.hostKeyMismatch, let m = store.activeMachine {
                     Button(role: .destructive) { confirmForget = true } label: {
                         Label("Forget host key", systemImage: "key.slash")

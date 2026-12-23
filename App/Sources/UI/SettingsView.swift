@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage("terminalFontSize") private var fontSize = 13.0
     @State private var editing: MachineConfig?
     @State private var confirmForget: MachineConfig?
+    @State private var confirmRemove: MachineConfig?
     @State private var showNotifierSetup = false
 
     var body: some View {
@@ -28,7 +29,10 @@ struct SettingsView: View {
                         .contentShape(.rect)
                         .onTapGesture { editing = m }
                         .swipeActions {
-                            Button("Remove", role: .destructive) { store.removeMachine(m.id) }
+                            // Without the role when it asks first: that one takes the row away at once.
+                            let asks = store.pushesOutlive(m)
+                            Button("Remove", role: asks ? nil : .destructive) { if asks { confirmRemove = m } else { store.removeMachine(m.id) } }
+                                .tint(.red)
                             if m.id != store.activeMachine?.id || store.phase != .connected {
                                 Button("Connect") { store.connect(to: m) }.tint(HC.accent)
                             }
@@ -105,6 +109,13 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() } }
+            }
+            .alert("Remove \(confirmRemove?.label ?? "")?", isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
+                   presenting: confirmRemove) { m in
+                Button("Remove", role: .destructive) { store.removeMachine(m.id) }
+                Button("Cancel", role: .cancel) {}
+            } message: { m in
+                Text(AppStore.pushesGoOn(m.label))
             }
             .sheet(isPresented: $showNotifierSetup) { NotifierSetup() }
             .sheet(item: $editing) { m in
