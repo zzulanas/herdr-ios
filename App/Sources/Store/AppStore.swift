@@ -579,12 +579,15 @@ final class AppStore {
         try await writeDoc { v in try HerdrKit.Layout.renameSpace(v, space: spaceID, to: name) }
     }
 
-    /// - Parameter timeout: the core holds a message back while someone types at that terminal, up to a minute.
-    func send(_ address: String, text: String, timeout: TimeInterval = 15) async throws {
+    /// The core holds a message back while someone types at that terminal, with no limit, and types it
+    /// later even if this call has ended by then.
+    /// - Returns: whether the agent went to work within a few seconds; nil if it doesn't report that.
+    @discardableResult
+    func send(_ address: String, text: String, timeout: TimeInterval = 15) async throws -> Bool? {
         #if DEBUG
-        if Self.isDemo { try await demoSend(address, text: text); return }
+        if Self.isDemo { try await demoSend(address, text: text); return true }
         #endif
-        _ = try await connectedClient().call("terminal.send", ["terminal": .string(address), "text": .string(text)], timeout: timeout)
+        return try await connectedClient().call("terminal.send", ["terminal": .string(address), "text": .string(text)], timeout: timeout)["started"].bool
     }
 
     func draft(for address: String) -> String { pending.draft(at: place(address)) ?? "" }

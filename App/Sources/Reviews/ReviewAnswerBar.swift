@@ -173,10 +173,10 @@ struct ReviewAnswerBar: View {
         case .saved, .telling:
             return Status(symbol: symbol, title: done, detail: "Saved. Telling the agent…", busy: true)
         case .told:
-            return Status(symbol: symbol, title: done, detail: "The agent has been told.")
+            return Status(symbol: symbol, title: done, detail: reply.verdict == .approve ? "The agent has been told." : "The agent has been told to read your comment.")
         case .maybeTold:
             return Status(symbol: symbol, title: done,
-                          detail: "Saved. No answer from \(store.machineTitle), so the agent may or may not have been told. Check its terminal: this isn't sent a second time.")
+                          detail: "Saved. The agent may or may not have been told, and the message may still arrive. Check its terminal: this isn't sent a second time.")
         case .notTold(let why):
             return Status(symbol: symbol, title: done, detail: "Saved; the agent hasn't been told yet. \(text(why))",
                           again: why.isWorthRetrying ? card.map { card in ("Tell the agent", { reviews.tell(card, at: place) }) } : nil)
@@ -186,7 +186,7 @@ struct ReviewAnswerBar: View {
     private var answeredElsewhere: Status? {
         guard reviews.isAnswered(place) else { return nil }
         guard let answer = reviews.answers[place] ?? nil else { return Status(symbol: "checkmark.circle", title: "Already answered") }
-        let since = herdrSince(Date(timeIntervalSince1970: Double(answer.at))).map { "Answered \($0) ago." }
+        let since = herdrSince(Date(timeIntervalSince1970: Double(answer.at))).map { "Answered \($0) ago. This app can't see whether the agent was told." }
         return switch answer.verdict {
         case .approve: Status(symbol: "checkmark.circle.fill", title: "Approved", detail: since)
         case .comment: Status(symbol: "text.bubble.fill", title: "Commented", detail: since, quote: answer.text)
@@ -197,12 +197,13 @@ struct ReviewAnswerBar: View {
         switch why {
         case .waitingOnChoice: "It's waiting on a choice in its terminal. Answer that first."
         case .offline: "\(store.machineTitle) isn't connected."
-        case .interrupted: "The app was stopped before it got to that."
+        case .interrupted: "The app didn't get to that."
         case .refused(let why): "\(why)."
         case .agent(.noTerminal): "The review doesn't say which terminal it's in."
         case .agent(.gone): "Its terminal isn't there any more."
         case .agent(.ended): "It isn't running any more."
         case .agent(.startedLater): "What runs in its terminal now started after this review, so it may be another agent."
+        case .agent(.noStatus): "It doesn't report whether it's waiting on a choice, and a message could answer one."
         case .agent(.cannotTell): "The app couldn't check that the same agent is still in its terminal."
         }
     }

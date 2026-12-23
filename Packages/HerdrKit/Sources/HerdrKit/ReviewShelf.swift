@@ -39,6 +39,8 @@ public enum ReviewAgent {
         case ended
         /// What runs there now started after the card was published.
         case startedLater
+        /// It doesn't report a status, so neither the app nor the core can see a dialog that a message would answer.
+        case noStatus
         /// Something needed to check it is missing.
         case cannotTell
     }
@@ -58,7 +60,8 @@ public enum ReviewAgent {
         guard pid(record) != nil else { return .cannotTell }
         if !isAgent || Programs.identify(app: nil, argv: record.argv).isShell { return .ended }
         guard let started, started > 0 else { return .cannotTell }
-        return started > created ? .startedLater : nil
+        if started > created { return .startedLater }
+        return record.statusWord == nil ? .noStatus : nil
     }
 
     /// The program in front.

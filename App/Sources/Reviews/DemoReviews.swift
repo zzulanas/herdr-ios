@@ -11,7 +11,7 @@ import HerdrKit
 ///
 /// HERDR_DEMO_ANSWER picks how answering goes: "elsewhere" (another phone is a moment faster), "dialog" (the core
 /// refuses the first message: the agent has a dialog up), "no-reply" (to the message), "save-no-reply" (to the first
-/// save, which did work), "later" (another agent runs in the terminal now), "slow". Unset: it works.
+/// save, which did work), "later" (another agent runs in the terminal now), "no-status" (the agent reports none), "slow". Unset: it works.
 /// HERDR_DEMO_ANSWER_LOG: a file on the Mac that gets a line of JSON for each answer saved and message typed.
 enum DemoReviews {
     private static let mode = ProcessInfo.processInfo.environment["HERDR_DEMO_REVIEWS"] ?? ""
@@ -131,6 +131,7 @@ enum DemoReviews {
     static func terminal(_ address: String, in terminals: [String: TerminalRecord]) throws -> TerminalRecord {
         guard var raw = terminals[address]?.raw else { throw HerdrError(kind: "not_found", message: "no terminal \(address)") }
         raw["foreground"]["pid"] = 4242
+        if answering == "no-status" { raw["status"] = .null }
         return TerminalRecord(raw: raw)
     }
 

@@ -134,10 +134,11 @@ extension ReviewStore {
             return .notTold(.agent(doubt))
         }
         if AgentSend.isWaitingOnChoice(record.statusWord) { return .notTold(.waitingOnChoice) }
+        guard let message = reply.message(card: card.id) else { return .notTold(.refused("not a card id")) }
         do {
-            try await type(reply.message(card: card.id, title: card.title), to: address, app)
-            return .told
-        } catch { return ReviewReplies.stage(after: AgentSend.outcome(of: error)) }
+            let started = try await type(message, to: address, app)
+            return ReviewReplies.stage(after: .sent, started: started)
+        } catch { return ReviewReplies.stage(after: AgentSend.outcome(of: error), started: nil) }
     }
 
     // MARK: Calls
@@ -159,10 +160,10 @@ extension ReviewStore {
         return TerminalRecord(raw: try await app.call("terminal.get", ["terminal": .string(address)]))
     }
 
-    private func type(_ message: String, to address: String, _ app: AppStore) async throws {
+    private func type(_ message: String, to address: String, _ app: AppStore) async throws -> Bool? {
         #if DEBUG
         if AppStore.isDemo { try await DemoReviews.told(address, message) }
         #endif
-        try await app.send(address, text: message, timeout: 75)
+        return try await app.send(address, text: message, timeout: 75)
     }
 }

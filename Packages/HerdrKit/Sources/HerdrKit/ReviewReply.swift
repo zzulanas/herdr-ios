@@ -27,7 +27,7 @@ public struct ReviewReply: Codable, Equatable, Sendable {
     public enum Reason: Codable, Equatable, Sendable {
         case waitingOnChoice
         case offline
-        /// The app stopped before it got to it.
+        /// The app didn't get to it: it was stopped, or didn't know then that the answer was saved.
         case interrupted
         case agent(ReviewAgent.Doubt)
         case refused(String)
@@ -58,34 +58,16 @@ public struct ReviewReply: Codable, Equatable, Sendable {
         ["verdict": .string(verdict.rawValue), "text": .string(text), "at": .number(Double(at)), "from": .string(id)]
     }
 
-    /// The message for the agent.
+    /// The message for the agent: fixed wording, the verdict and the card's id. The agent reads the
+    /// answer itself with `herdr-review wait`. Nil, so send nothing, for anything that isn't a card id.
     ///
-    /// The title comes from the card, so an agent, or whatever it copied from, wrote it. It must not
-    /// pass for the person's words: the verdict and the card's id go before it, and it can't end its quotes.
-    public func message(card: String, title: String) -> String {
-        let name = "your review card \(card), titled \"\(Self.quotable(title))\""
-        switch verdict {
-        case .approve:
-            return "Approved: \(name). An approval is only a message. It gives you no permission you didn't already have."
-        case .comment:
-            return "Comment on \(name):\n\n\(text)"
-        }
-    }
-
-    /// One short line without quotes, brackets, or anything invisible.
-    static func quotable(_ title: String, limit: Int = 80) -> String {
-        var out = String.UnicodeScalarView(), space = false
-        for u in title.unicodeScalars {
-            if u.properties.isWhitespace { space = !out.isEmpty; continue }
-            switch u.properties.generalCategory {
-            case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .surrogate, .unassigned: continue
-            default: break
-            }
-            if u.properties.isDefaultIgnorableCodePoint || "<>`".unicodeScalars.contains(u) { continue }
-            if space { out.append(" "); space = false }
-            out.append(u.properties.isQuotationMark || "\u{2033}\u{2036}\u{02BA}\u{3003}".unicodeScalars.contains(u) ? "'" : u)
-        }
-        return out.count > limit ? String(String.UnicodeScalarView(out.prefix(limit - 1))) + "…" : String(out)
+    /// The core can hold a message back while someone types, and types it even if the agent has quit
+    /// by then: into a shell. So no title and no comment, and only letters, digits, spaces, ".", ":"
+    /// and "-". The colon in the first word matters too: plain "Review" would run a program called
+    /// "review" on a disk that ignores case.
+    public func message(card: String) -> String? {
+        guard ReviewCard.isID(card) else { return nil }
+        return "Review: answered with \(verdict.rawValue). Card \(card). Read it with herdr-review wait \(card)"
     }
 }
 
@@ -184,9 +166,11 @@ public struct ReviewReplies: Codable, Equatable, Sendable {
     }
 
     /// What a finished `terminal.send` means for the answer.
-    public static func stage(after outcome: AgentSend.Outcome) -> ReviewReply.Stage {
+    /// - Parameter started: the agent went to work, by the core's reply. If not, the message may have
+    ///   gone somewhere else, such as a shell the agent left behind.
+    public static func stage(after outcome: AgentSend.Outcome, started: Bool?) -> ReviewReply.Stage {
         switch outcome {
-        case .sent: .told
+        case .sent: started == true ? .told : .maybeTold
         case .waitingOnChoice: .notTold(.waitingOnChoice)
         case .notConnected: .notTold(.offline)
         case .maybeSent: .maybeTold
@@ -293,7 +277,7 @@ public enum ReviewAnswerBox {
     /// Written completely under another name first. Then `link`, not `rename`: both put a whole file
     /// in place at once, but `rename` would replace an answer that is already there.
     static let script = #"""
-    import json, os, secrets, stat, sys
+    import json, os, re, secrets, stat, sys
 
     LIMIT = 65536
 
@@ -329,6 +313,8 @@ public enum ReviewAnswerBox {
         except OSError:
             pass
 
+    if not re.fullmatch('[a-z0-9-]{1,100}', sys.argv[2]):
+        end(k='error', why='not a card id')
     path = os.path.join(os.path.expanduser('~'), '.local/share/herdr/reviews', sys.argv[2])
     try:
         folder = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

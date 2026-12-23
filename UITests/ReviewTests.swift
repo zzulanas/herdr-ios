@@ -269,7 +269,7 @@ final class ReviewTests: XCTestCase {
         XCTAssertEqual(reached("saved").count, 1)
         XCTAssertTrue(reached("saved").first?.contains("\"approve\"") == true)
         XCTAssertEqual(reached("typed").count, 1)
-        XCTAssertTrue(reached("typed").first?.hasPrefix("Approved: your review card ") == true, "\(reached("typed"))")
+        XCTAssertTrue(reached("typed").first?.hasPrefix("Review: answered with approve. Card ") == true, "\(reached("typed"))")
         app.navigationBars.buttons["BackButton"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["To review"].waitForExistence(timeout: 5))
         XCTAssertFalse(button(app, "Checkout totals").exists, "an answered card still waits on Home")
@@ -292,10 +292,11 @@ final class ReviewTests: XCTestCase {
         saveShot(app, "answer-comment", in: self)
         app.buttons["review-send"].tap()
         XCTAssertTrue(text(app, "The agent has been told").waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, "to read your comment").exists)
         saveShot(app, "answer-commented", in: self)
         XCTAssertEqual(reached("typed").count, 1)
-        // The keyboard may make the quotes curly.
-        XCTAssertTrue(reached("typed").first?.contains(":\n\nWait for Monday, ") == true, "\(reached("typed"))")
+        XCTAssertTrue(reached("typed").first?.hasPrefix("Review: answered with comment. Card ") == true, "\(reached("typed"))")
+        XCTAssertFalse(reached("typed").first?.contains("Monday") == true, "the comment was typed into the terminal")
         XCTAssertTrue(reached("saved").first?.contains("Wait for Monday, ") == true)
     }
 
@@ -326,6 +327,15 @@ final class ReviewTests: XCTestCase {
         app.buttons["Approve"].tap()
         XCTAssertTrue(text(app, "it may be another agent").waitForExistence(timeout: 10))
         saveShot(app, "answer-another-agent", in: self)
+        XCTAssertEqual(reached("typed"), [])
+    }
+
+    func testAnAgentWithoutAStatusIsNotTold() {
+        let app = launchToAnswer("no-status")
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text(app, "a message could answer one").waitForExistence(timeout: 10))
+        saveShot(app, "answer-no-status", in: self)
+        XCTAssertEqual(reached("saved").count, 1)
         XCTAssertEqual(reached("typed"), [])
     }
 

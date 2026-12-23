@@ -535,6 +535,14 @@ class Tool(unittest.TestCase):
         self.run_tool("rm", "gone")
         self.assertEqual(self.entries(), [])
 
+    def test_wait_returns_at_once_for_an_answered_card(self):
+        card_id = self.publish()
+        (self.reviews / card_id / "answer.json").write_text(
+            json.dumps({"verdict": "comment", "text": "Wait\nfor $(Monday)", "at": 1798012800, "from": "x"}))
+        with mock.patch.object(hr.time, "sleep", side_effect=AssertionError("it waited")):
+            self.assertEqual(json.loads(self.run_tool("wait", card_id)),
+                             {"verdict": "comment", "text": "Wait\nfor $(Monday)", "at": 1798012800})
+
     def test_old_answered_cards_are_deleted(self):
         old, recent, waiting = self.publish(), self.publish(), self.publish()
         long_ago = int(time.time()) - 31 * 86400

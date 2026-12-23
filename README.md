@@ -74,11 +74,11 @@ Changes made while the notifier or `hc events` restarts are pushed when it's bac
 
 ## Review cards
 
-An agent can publish a card about finished work: a title, a few lines, before/after pictures, facts, and the one decision it needs. The app lists new ones on Home under **To review**. **Approve** or **Comment** answers it: the app saves the answer beside the card, then sends the agent one normal message. An approval is only that message: the app merges and runs nothing.
+An agent can publish a card about finished work: a title, a few lines, before/after pictures, facts, and the one decision it needs. The app lists new ones on Home under **To review**. **Approve** or **Comment** answers it: the app saves the answer beside the card, then sends the agent one line that names the card and says `approve` or `comment`. The agent reads the answer with `herdr-review wait <id>`, which returns at once for an answered card. An approval is only a message: the app merges and runs nothing.
 
 **For people:** copy [`Tools/herdr-review/herdr-review`](Tools/herdr-review/herdr-review) to a folder on the PATH of the machine your agents run on. It's one Python file (3.9+) with nothing to install. Then add something like this to your agents' instructions:
 
-> When you finish work worth looking at, publish a review card. Run `herdr-review --help` first.
+> When you finish work worth looking at, publish a review card. Run `herdr-review --help` first. If you get a line that starts with `Review: answered`, run the `herdr-review wait` command in it to read the answer.
 
 **For agents:** make a folder with a `card.json` and its images, then:
 
