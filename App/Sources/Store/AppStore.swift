@@ -579,11 +579,12 @@ final class AppStore {
         try await writeDoc { v in try HerdrKit.Layout.renameSpace(v, space: spaceID, to: name) }
     }
 
-    func send(_ address: String, text: String) async throws {
+    /// - Parameter timeout: the core holds a message back while someone types at that terminal, up to a minute.
+    func send(_ address: String, text: String, timeout: TimeInterval = 15) async throws {
         #if DEBUG
         if Self.isDemo { try await demoSend(address, text: text); return }
         #endif
-        _ = try await connectedClient().call("terminal.send", ["terminal": .string(address), "text": .string(text)], timeout: 15)
+        _ = try await connectedClient().call("terminal.send", ["terminal": .string(address), "text": .string(text)], timeout: timeout)
     }
 
     func draft(for address: String) -> String { pending.draft(at: place(address)) ?? "" }
@@ -681,6 +682,10 @@ final class AppStore {
         if Self.isDemo, let r = demoExec(argv) { return r }
         #endif
         return try await connectedClient().exec(argv: argv, cwd: cwd, on: on, timeout: timeout, input: input)
+    }
+    func docGet(_ name: String) async throws -> LayoutDoc { try await connectedClient().docGet(name) }
+    func docSet(_ name: String, value: JSONValue, version: UInt64) async throws {
+        _ = try await connectedClient().docSet(name, value: value, version: version)
     }
     func call(_ method: String, _ params: JSONValue) async throws -> JSONValue {
         #if DEBUG

@@ -15,16 +15,16 @@ struct ReviewScreen: View {
     @State private var attempt = 0
 
     /// What makes it worth loading again.
-    private struct LoadKey: Hashable { var online: Bool, listed: Bool, attempt: Int }
+    private struct LoadKey: Hashable { var online: Bool, listed: Bool, answered: Bool, attempt: Int }
 
     var body: some View {
-        let entry = store.reviews.entry(place)
+        let entry = store.reviews.entry(place), answered = store.reviews.isAnswered(place)
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if let card {
-                    header(card, answered: entry?.state == .answered)
-                    if let ask = card.ask { question(ask, answered: entry?.state == .answered) }
-                    else if entry?.state == .waiting, let agent { whereToAnswer(agent, asked: false) }
+                    header(card, answered: answered)
+                    if let ask = card.ask { question(ask, answered: answered) }
+                    else if !answered, let whoHears { onlySaved(whoHears) }
                     ForEach(Array(card.blocks.enumerated()), id: \.offset) { _, block in self.block(block) }
                     if !card.links.isEmpty { links(card.links) }
                 } else {
@@ -40,8 +40,8 @@ struct ReviewScreen: View {
         .background(HC.canvas)
         .navigationTitle((card?.kind ?? entry?.kind)?.title ?? "Review")
         .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) { if let agent { openAgent(agent) } }
-        .task(id: LoadKey(online: store.reviews.isOnline(place.core), listed: entry != nil, attempt: attempt)) { await load() }
+        .safeAreaInset(edge: .bottom) { ReviewAnswerBar(place: place, card: card, gone: gone, agent: agent) }
+        .task(id: LoadKey(online: store.reviews.isOnline(place.core), listed: entry != nil, answered: entry?.state == .answered, attempt: attempt)) { await load() }
         .onAppear { store.reviews.opened(place) }
         .onDisappear {
             // Not when it's only covered, as by its agent: Back returns to it.
@@ -58,6 +58,7 @@ struct ReviewScreen: View {
             if card != loaded { card = loaded }
             error = nil
             gone = await store.reviews.isGone(place)
+            await store.reviews.readAnswer(place)
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
             self.error = error as? ReviewLoadError ?? .failed(error.localizedDescription)
@@ -88,20 +89,22 @@ struct ReviewScreen: View {
         return parts.joined(separator: " · ")
     }
 
-    private func whereToAnswer(_ address: String, asked: Bool) -> some View {
-        Text(!isAgent(address) ? "The agent isn't running any more. Its terminal is still open."
-             : asked ? "Answer in the agent's terminal." : "Reply in the agent's terminal.").font(HF.ui(13, relativeTo: .footnote)).foregroundStyle(HC.muted)
+    /// Why an answer reaches nobody right away; nil if the agent is there.
+    private var whoHears: String? {
+        guard isOnline else { return nil }
+        guard let agent else { return "Its terminal isn't there any more, so your answer is only saved." }
+        return isAgent(agent) ? nil : "The agent isn't running any more, so your answer is only saved."
+    }
+
+    private func onlySaved(_ s: String) -> some View {
+        Text(s).font(HF.ui(13, relativeTo: .footnote)).foregroundStyle(HC.muted).fixedSize(horizontal: false, vertical: true)
     }
 
     private func question(_ ask: String, answered: Bool) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text("The agent asks").font(HF.ui(12.5, .semibold, relativeTo: .footnote)).foregroundStyle(HC.accent)
             Text(ask).font(HF.ui(17, .semibold)).foregroundStyle(HC.fg)
-            if agent == nil, isOnline {
-                Text("Its terminal isn't there any more.").font(HF.ui(13, relativeTo: .footnote)).foregroundStyle(HC.muted)
-            } else if let agent, !answered {
-                whereToAnswer(agent, asked: true)
-            }
+            if !answered, let whoHears { onlySaved(whoHears) }
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -198,18 +201,6 @@ struct ReviewScreen: View {
 
     /// Its terminal stays when an agent exits, with a shell in it.
     private func isAgent(_ address: String) -> Bool { ProgramCatalog.info(store.programKey(of: address))?.isAgent ?? false }
-
-    private func openAgent(_ address: String) -> some View {
-        Button { nav.path.append(.terminal(address)) } label: {
-            Text(isAgent(address) ? "Open agent" : "Open terminal").font(HF.ui(16, .semibold)).foregroundStyle(HC.accentFg)
-                .frame(maxWidth: 420, minHeight: 50)
-        }
-        .buttonStyle(.plain)
-        .contentShape(.capsule)
-        .glassEffect(.regular.tint(HC.accent).interactive(), in: .capsule)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 4)
-    }
 }
 
 /// Label and value per line; one above the other at accessibility sizes.
