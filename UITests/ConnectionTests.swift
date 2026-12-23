@@ -20,7 +20,7 @@ final class ConnectionTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-machines", "<" + json.utf8.map { String(format: "%02x", $0) }.joined() + ">",
                                 "-connectionLog", "<7b7d>",      // start with an empty log
-                                "-reached." + Self.id, known ? "\(host):\(port)" : "never"] + themeArgs
+                                "-agentViewMode", "chat", "-reached." + Self.id, known ? "\(host):\(port)" : "never"] + themeArgs
         if !ssh { app.launchEnvironment["HERDR_DEBUG_PLAIN_TCP"] = "1" }
         app.launch()
         return app
@@ -186,6 +186,69 @@ final class ConnectionTests: XCTestCase {
     }
 }
 
+// MARK: Nothing is sent twice
+
+extension ConnectionTests {
+    private func open(_ app: XCUIApplication, agent: String) {
+        let row = text(app, containing: agent)
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "no agent on Home")
+        row.tap()
+    }
+
+    /// The link dies with a key on its way: it may have been typed, so it must not go out again.
+    /// The next connection shows what became of it, which is what unlocks the card.
+    func testAKeyIsNotResentAfterReconnecting() throws {
+        let core = try FakeCore()
+        core.status = "blocked"
+        core.unanswered = ["terminal.keys"]
+        try core.open()
+        defer { core.shut() }
+        let app = launch(port: core.port)
+        open(app, agent: "Fix the login test")
+        let yes = app.buttons["dialog-option-1"]
+        XCTAssertTrue(yes.waitForExistence(timeout: 15), "no card")
+        wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: yes)], timeout: 10)
+        yes.tap()
+        XCTAssertTrue(core.wait(calls: "terminal.keys", timeout: 5), "the key never went out")
+
+        core.status = "working"         // it had landed
+        core.hangUp()
+        XCTAssertTrue(core.wait(connections: 2, timeout: 10), "no reconnect")
+        XCTAssertTrue(core.wait(calls: "doc.get", count: 2, timeout: 5))
+        sleep(5)
+        XCTAssertEqual(core.count("terminal.keys"), 1, "the key went out again")
+
+        core.status = "blocked"         // the agent's next question
+        core.hangUp()
+        XCTAssertTrue(core.wait(connections: 3, timeout: 15), "no second reconnect")
+        XCTAssertTrue(yes.waitForExistence(timeout: 10), "no second card")
+        wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: yes)], timeout: 10)
+        XCTAssertEqual(core.count("terminal.keys"), 1)
+    }
+
+    func testAMessageIsNotResentAfterReconnecting() throws {
+        let core = try FakeCore()
+        core.status = "idle"
+        core.unanswered = ["terminal.send"]
+        try core.open()
+        defer { core.shut() }
+        let app = launch(port: core.port)
+        open(app, agent: "Fix the login test")
+        let composer = app.descendants(matching: .any).matching(identifier: "composer").firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 15), "no composer")
+        composer.tap()
+        composer.typeText("Run the tests")
+        app.buttons["Send"].firstMatch.tap()
+        XCTAssertTrue(core.wait(calls: "terminal.send", timeout: 5), "the message never went out")
+        core.hangUp()
+        XCTAssertTrue(core.wait(connections: 2, timeout: 10), "no reconnect")
+        XCTAssertTrue(core.wait(calls: "doc.get", count: 2, timeout: 5))
+        sleep(5)
+        XCTAssertEqual(core.count("terminal.send"), 1, "the message went out again")
+        XCTAssertEqual(composer.value as? String, "Run the tests", "the text is gone, and nobody knows whether it arrived")
+    }
+}
+
 /// herdr-core as far as the app needs it to connect, over plain TCP.
 private final class FakeCore: @unchecked Sendable {
     let port: Int
@@ -193,6 +256,11 @@ private final class FakeCore: @unchecked Sendable {
     var mute = false
     /// How many `terminal.attach` calls get no reply.
     var ignoredAttaches = 0
+
+    /// Calls that are taken and never answered.
+    var unanswered: Set<String> = []
+    /// The agent's status word.
+    var status = "working"
 
     private final class Peer {
         let c: NWConnection
@@ -241,6 +309,10 @@ private final class FakeCore: @unchecked Sendable {
     /// The connections open now stay open and never speak again. New ones work.
     func freeze() { queue.sync { peers.forEach { $0.frozen = true } } }
 
+    /// Drops every connection; new ones are welcome.
+    func hangUp() { queue.sync { peers.forEach { $0.c.cancel() } } }
+
+    func count(_ method: String) -> Int { queue.sync { calls[method, default: 0] } }
     var connections: Int { queue.sync { peers.count } }
     func heard(_ s: String) -> Bool { until(5) { self.received.range(of: Data(s.utf8)) != nil } }
     func wait(connections n: Int, timeout: TimeInterval) -> Bool { until(timeout) { self.peers.count >= n } }
@@ -294,7 +366,7 @@ private final class FakeCore: @unchecked Sendable {
             guard b[0..<4].allSatisfy({ $0 == 0 }), let call = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
                   let id = call["id"], let method = call["method"] as? String else { continue }
             calls[method, default: 0] += 1
-            if p.frozen { continue }
+            if p.frozen || unanswered.contains(method) { continue }
             answer(p, id, method)
         }
     }
@@ -302,12 +374,13 @@ private final class FakeCore: @unchecked Sendable {
     private func answer(_ p: Peer, _ id: Any, _ method: String) {
         let shell: [String: Any] = ["address": "t2", "state": "live", "title": "tail -f app.log", "cwd": "/home/dev/app", "cols": 80, "rows": 24]
         let agent: [String: Any] = ["address": "t1", "state": "live", "title": "Fix the login test", "cwd": "/home/dev/app", "cols": 80, "rows": 24,
-                                    "status": ["state": "working", "app": "claude-code"]]
+                                    "status": ["state": status, "app": "claude-code"]]
         let result: [String: Any]
         switch method {
         case "events.subscribe": result = ["seq": 1, "channel": 1, "terminals": [agent, shell]]
         case "doc.get": result = ["value": ["spaces": [Any]()], "version": 1]
         case "machine.exec": result = ["code": 1, "stdout": "", "stderr": ""]
+        case "terminal.read": result = ["text": status == "blocked" ? Self.dialog : "❯ \n"]
         case "terminal.attach":
             if ignoredAttaches > 0 { ignoredAttaches -= 1; return }
             result = ["channel": 7, "terminal": shell]
@@ -318,6 +391,26 @@ private final class FakeCore: @unchecked Sendable {
         withUnsafeBytes(of: UInt32(payload.count).littleEndian) { f.append(contentsOf: $0) }
         p.c.send(content: f + payload, completion: .idempotent)
     }
+
+    private static let dialog = """
+        ⏺ Bash(npm test)
+          ⎿  Waiting…
+
+        \(String(repeating: "─", count: 80))
+         Bash command
+         Run the test suite
+
+        \(String(repeating: "╌", count: 80))
+         npm test
+        \(String(repeating: "╌", count: 80))
+
+         Do you want to proceed?
+         ❯ 1. Yes
+           2. Yes, and always allow access to /home/dev/app from this project
+           3. No
+
+         tab to amend · esc to cancel
+        """
 
     private func json(_ o: Any) -> Data { (try? JSONSerialization.data(withJSONObject: o)) ?? Data() }
 }
