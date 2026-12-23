@@ -40,6 +40,13 @@ public struct ReviewCard: Equatable, Sendable {
 
     public static let version = 1
 
+    /// An id becomes a folder name, so nothing but a-z, 0-9 and "-".
+    public static func isID(_ s: String) -> Bool {
+        (1...100).contains(s.utf8.count) && !s.hasPrefix("-") && s.utf8.allSatisfy {
+            ReviewField.isAlphanumeric($0) && !(UInt8(ascii: "A")...UInt8(ascii: "Z")).contains($0) || $0 == UInt8(ascii: "-")
+        }
+    }
+
     public let id: String
     public let title: String
     public let summary: String
@@ -95,7 +102,8 @@ public struct ReviewCard: Equatable, Sendable {
     }
 
     /// Its folder, from the home folder of the machine that holds it.
-    public var folder: String { ".local/share/herdr/reviews/" + id }
+    public var folder: String { Self.folder(of: id) }
+    public static func folder(of id: String) -> String { ".local/share/herdr/reviews/" + id }
 
     /// Where the small version of an image is, inside `folder`. Small images, and
     /// machines without a tool to shrink them, have none: load the original.
@@ -259,7 +267,7 @@ public enum ReviewLimits {
 }
 
 /// One value in a card, and where it is, for the reason if it's refused.
-private struct ReviewField {
+struct ReviewField {
     let value: JSONValue, path: String
     init(_ value: JSONValue, _ path: String) { self.value = value; self.path = path }
 
@@ -333,12 +341,9 @@ private struct ReviewField {
 
     // MARK: Parts of a card
 
-    /// It becomes a folder name, so nothing but a-z, 0-9 and "-".
     func id() throws -> String {
         let s = try string()
-        guard (1...100).contains(s.utf8.count), !s.hasPrefix("-"),
-              s.utf8.allSatisfy({ Self.isAlphanumeric($0) && !(UInt8(ascii: "A")...UInt8(ascii: "Z")).contains($0) || $0 == UInt8(ascii: "-") })
-        else { throw error("not a card id") }
+        guard ReviewCard.isID(s) else { throw error("not a card id") }
         return s
     }
 
