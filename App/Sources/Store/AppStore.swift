@@ -126,6 +126,9 @@ final class AppStore {
     private let defaults = UserDefaults.standard
     let reviews = ReviewStore()
     @ObservationIgnored private var machineList = MachineList(.standard)
+    @ObservationIgnored private let pins = HostPins(.standard)
+    /// The host key this attempt's machine showed; pinned once herdr-core has said hello there.
+    @ObservationIgnored private var shownKey: String?
 
     init() {
         reviews.app = self
@@ -218,6 +221,8 @@ final class AppStore {
         if let old { m.edited(from: old) }
         if let i = machines.firstIndex(where: { $0.id == m.id }) { machines[i] = m } else { machines.append(m) }
         if let password { KeyStore.setPassword(password, for: m.id) }
+        if let old { pins.edited(m, from: old) }
+        pins.adopt([m])
         if activeMachineID == nil { activeMachineID = m.id }
         // Possibly another box, also when it isn't the active one: unsent text was for the old one's agents.
         if let old, !old.samePlace(as: m) { forgetBox(of: old) }
@@ -300,7 +305,7 @@ final class AppStore {
         connectionLog.forget(machine: id)
         saveLog()
         KeyStore.setPassword(nil, for: id)
-        HostKeys.forget(host: m.host, port: m.port)
+        pins.removed(m)
         for k in ["attention.", "view.", "home.", "reached."] { defaults.removeObject(forKey: k + id.uuidString) }
     }
 
@@ -319,10 +324,10 @@ final class AppStore {
     }
 
     /// Forget a machine's pinned host key (after a legitimate reinstall).
-    func forgetHostKey(_ machine: MachineConfig) { HostKeys.forget(host: machine.host, port: machine.port) }
+    func forgetHostKey(_ machine: MachineConfig) { pins.forget(machine) }
 
     /// The pinned host key fingerprint (SHA256:…), nil before the first connect.
-    func hostKeyFingerprint(_ machine: MachineConfig) -> String? { HostKeys.pinnedFingerprint(host: machine.host, port: machine.port) }
+    func hostKeyFingerprint(_ machine: MachineConfig) -> String? { pins.pin(of: machine).map(HostKeys.fingerprint) }
 
     /// The last connect failed because the host key changed.
     private(set) var hostKeyMismatch = false
@@ -876,6 +881,7 @@ final class AppStore {
 
     private func runConnect(_ m: MachineConfig, gen: Int) async {
         guard gen == generation, !Task.isCancelled else { return }      // outdated before it began
+        shownKey = nil
         let auth: CitadelTransport.Auth
         do {
             if m.usePassword, let pw = KeyStore.password(for: m.id) { auth = .password(pw) } else { auth = .key(try KeyStore.signingKey()) }
@@ -890,6 +896,8 @@ final class AppStore {
             let info = try await c.connect()
             guard gen == generation else { c.close(); return }
             mark(.hello, gen: gen)
+            // Only now: whatever answered the first time runs herdr-core, so it's no stranger's box.
+            if let shownKey, !pins.save(shownKey, for: m) { throw WrongHostKey(shown: shownKey) }
             identify(info.coreID, at: m)
             hello = info
             diagnostics = ""
@@ -926,12 +934,15 @@ final class AppStore {
         #if DEBUG
         if PlainTCPTransport.isOn { return PlainTCPTransport(host: m.host, port: m.port) }
         #endif
-        let t = CitadelTransport(host: m.host, port: m.port, user: m.user, auth: auth)
-        t.onHostKey = { [weak self] in
+        let known = pins.pin(of: m)
+        let t = CitadelTransport(host: m.host, port: m.port, user: m.user, auth: auth) { [weak self] key in
+            guard known == nil || key == known else { throw WrongHostKey(shown: key) }
             let at = Date()
             Task { @MainActor in
-                self?.mark(.key, gen: gen, at: at)
-                self?.send(.dialAnswered(gen))
+                guard let self, gen == self.generation else { return }
+                self.shownKey = key
+                self.mark(.key, gen: gen, at: at)
+                self.send(.dialAnswered(gen))
             }
         }
         t.onOpen = { [weak self] in
@@ -948,10 +959,13 @@ final class AppStore {
 
     private func dialFailed(_ error: Error, gen: Int) {
         guard gen == generation else { return }
-        var what = error is HostKeys.Mismatch ? ConnectFailure.hostKeyChanged : error is KeyStore.KeyError ? .noKey : ConnectFailure(error)
+        var what = error is KeyStore.KeyError ? .noKey : ConnectFailure(error)
         let steps = connectionLog.entries.last { $0.id == attempt?.id }?.steps.map(\.step) ?? []
         if what == .other || what == .dropped, let last = steps.last { what = last == .key ? .droppedAtLogin : .dropped }
-        let detail = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+        var detail = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+        if let wrong = error as? WrongHostKey, let m = currentMachine() {
+            detail = FailureMessage.changedKey(name: machineTitle, host: m.host, was: hostKeyFingerprint(m) ?? "none", now: HostKeys.fingerprint(wrong.shown))
+        }
         // On screen only: the log keeps to its own words.
         if diagnostics.isEmpty, [.other, .dropped, .droppedAtLogin].contains(what) { diagnostics = detail }
         hostKeyMismatch = what == .hostKeyChanged
@@ -1277,6 +1291,7 @@ final class AppStore {
     private func loadMachines() {
         let active = defaults.string(forKey: "activeMachine").flatMap(UUID.init(uuidString:))
         machines = machineList.load()       // empty on first launch: onboarding asks for a machine
+        pins.adopt(machines)
         activeMachineID = machines.first { $0.id == active }?.id ?? machines.first?.id
     }
 

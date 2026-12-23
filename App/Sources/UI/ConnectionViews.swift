@@ -297,13 +297,13 @@ struct FailureView: View {
                     }
                     .buttonStyle(.glass)
                     .font(HF.ui(15, .medium))
-                    .confirmationDialog("Forget \(m.host)'s host key?", isPresented: $confirmForget, titleVisibility: .visible) {
+                    .confirmationDialog("Forget \(m.label)'s host key?", isPresented: $confirmForget, titleVisibility: .visible) {
                         Button("Forget and reconnect", role: .destructive) {
                             store.forgetHostKey(m)
                             store.reconnect()
                         }
                     } message: {
-                        Text("Pinned: \(store.hostKeyFingerprint(m) ?? "none"). Only do this if \(m.host) was reinstalled; the next key it presents will be trusted.")
+                        Text("Pinned: \(store.hostKeyFingerprint(m) ?? "none"). Only do this if \(m.label) was reinstalled; the next key it presents will be trusted.")
                     }
                 }
                 diagnostics

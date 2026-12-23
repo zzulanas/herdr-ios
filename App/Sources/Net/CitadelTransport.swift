@@ -17,8 +17,8 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
     let host: String, port: Int, user: String
     /// The SSH connection is up (logged in); herdr-core is about to start. Set before `start`.
     var onOpen: (@Sendable () -> Void)?
-    /// The machine showed its host key: something is there and speaks SSH. Set before `start`.
-    var onHostKey: (@Sendable () -> Void)?
+    /// Is this the machine's host key (an OpenSSH line)? Throwing hangs up before any login.
+    private let checkKey: @Sendable (String) throws -> Void
     /// Below Citadel's fixed 10 s for TCP and login together, so the two can be told apart.
     static let tcpLimit = TimeAmount.seconds(8)
     private let auth: Auth
@@ -32,8 +32,8 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
     private var closed = false
     private var onClose: (@Sendable (Error?) -> Void)?
 
-    init(host: String, port: Int, user: String, auth: Auth) {
-        self.host = host; self.port = port; self.user = user; self.auth = auth
+    init(host: String, port: Int, user: String, auth: Auth, checkKey: @escaping @Sendable (String) throws -> Void) {
+        self.host = host; self.port = port; self.user = user; self.auth = auth; self.checkKey = checkKey
     }
 
     func start(onBytes: @escaping @Sendable (Data) -> Void,
@@ -53,10 +53,10 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
         do {
             client = try await SSHClient.connect(
                 host: host, port: port, authenticationMethod: method,
-                hostKeyValidator: .custom(HostKeys.Validator(host: host, port: port, onKey: { [loop, onHostKey] in
+                hostKeyValidator: .custom(HostKeys.Validator { [loop, checkKey] key in
                     loop.lookupDone()
-                    onHostKey?()
-                })),
+                    try checkKey(key)
+                }),
                 reconnect: .never, group: loop.group, connectTimeout: Self.tcpLimit)
         } catch {
             // Only TCP's own limit can strike while a name is still being looked up.
@@ -147,7 +147,7 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
 
     /// What the error proves about the connection, and no more.
     static func reason(_ error: Error) -> Error {
-        if error is HostKeys.Mismatch { return error }
+        if error is WrongHostKey || error is HerdrError { return error }
         if let e = error as? SSHClientError, case .allAuthenticationOptionsFailed = e { return ConnectFailure.loginRefused }
         // Two timers throw this. Citadel's login timer is only heard once TCP has connected.
         if let e = error as? ChannelError, case .connectTimeout(let limit) = e {

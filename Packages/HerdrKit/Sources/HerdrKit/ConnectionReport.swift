@@ -27,6 +27,9 @@ public enum AddressKind: String, Codable, Sendable {
         else if h.hasSuffix(".local") { self = .local }
         else { self = .name }
     }
+
+    /// Means another machine on another network.
+    public var homeOnly: Bool { self == .private || self == .local }
 }
 
 /// Why a connection attempt ended. A closed list on purpose: the log keeps
@@ -64,6 +67,7 @@ public enum ConnectFailure: String, Codable, Error, Sendable, CaseIterable {
     /// From what `HerdrClient.connect` and its calls throw.
     public init(_ error: Error) {
         if let f = error as? ConnectFailure { self = f; return }
+        if error is WrongHostKey { self = .hostKeyChanged; return }
         switch (error as? HerdrError)?.kind {
         case "auth": self = .loginRefused
         case "not_installed": self = .coreMissing
@@ -88,14 +92,29 @@ public struct FailureMessage: Sendable {
     public var retrying: Bool
     /// The failure's own explanation, for the ones that carry detail (a changed host key, a core version).
     public var detail: String?
+    /// Home-network addresses of this machine where another one answered.
+    public var strangers: [String]
 
     public init(failure: ConnectFailure, name: String, host: String, port: Int, user: String,
-                network: NetworkState? = nil, retrying: Bool = false, detail: String? = nil) {
+                network: NetworkState? = nil, retrying: Bool = false, detail: String? = nil, strangers: [String] = []) {
         self.failure = failure; self.name = name; self.host = host; self.port = port; self.user = user
-        self.network = network; self.retrying = retrying; self.detail = detail
+        self.network = network; self.retrying = retrying; self.detail = detail; self.strangers = strangers
     }
 
     public var text: String {
+        guard !strangers.isEmpty else { return reason }
+        return reason + " Another machine answered at \(strangers.joined(separator: " and ")), or \(name) was reinstalled."
+    }
+
+    /// For `detail`, with the fingerprints.
+    public static func changedKey(name: String, host: String, was: String, now: String) -> String {
+        let forget = "If \(name) was reinstalled, tap Forget host key"
+        return AddressKind(host).homeOnly
+            ? "Another machine answered at \(host): its host key isn't \(name)'s (expected \(was), got \(now)). \(forget)."
+            : "\(host)'s host key changed (was \(was), now \(now)). \(forget); otherwise someone may be intercepting the connection."
+    }
+
+    private var reason: String {
         if failure.silent, let s = networkText { return s }
         switch failure {
         case .badPort: return "Port \(port) isn't a valid port. Use a number from 1 to 65535."

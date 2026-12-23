@@ -51,7 +51,8 @@ struct SettingsView: View {
                             Text("Host key").font(HF.ui(13, .medium)).foregroundStyle(HC.muted)
                             Text(fp).font(HF.mono(11)).foregroundStyle(HC.fg).textSelection(.enabled).lineLimit(2)
                         }
-                        Button("Forget host key", role: .destructive) { confirmForget = m }
+                        // While connected, the machine is showing this very key.
+                        if store.phase != .connected { Button("Forget host key", role: .destructive) { confirmForget = m } }
                     }
                     NavigationLink("Connection log") { ConnectionLogScreen() }
                 }
@@ -59,7 +60,7 @@ struct SettingsView: View {
                                     titleVisibility: .visible, presenting: confirmForget) { m in
                     Button("Forget", role: .destructive) { store.forgetHostKey(m); if store.phase != .connected { store.reconnect() } }
                 } message: { m in
-                    Text("Only after \(m.host) was reinstalled. The next key it presents will be trusted and pinned.")
+                    Text("Only after \(m.label) was reinstalled. The next key it presents will be trusted and pinned.")
                 }
 
                 NotificationSection(showSetup: $showNotifierSetup)
