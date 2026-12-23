@@ -57,6 +57,50 @@ final class ClientTests: XCTestCase {
         return (c, t)
     }
 
+    // MARK: Dead or alive
+
+    func testProbeTakesAnyBytesForLife() async throws {
+        let (c, t) = try await connected()
+        let silent = await c.probe(timeout: 0.2)
+        XCTAssertFalse(silent)
+        async let busy = c.probe(timeout: 0.3)      // the reply is stuck behind other traffic
+        try await Task.sleep(for: .milliseconds(100))
+        t.feed(Frame(channel: 5, kind: 0, payload: Data("output".utf8)))
+        let alive = await busy
+        XCTAssertTrue(alive)
+        c.close()
+        let closed = await c.probe(timeout: 0.2)
+        XCTAssertFalse(closed)
+    }
+
+    func testTimedOutCallRaisesSuspicion() async throws {
+        let (c, _) = try await connected()
+        let suspected = expectation(description: "suspect")
+        c.onSuspect = { suspected.fulfill() }
+        do { try await c.call("doc.get", timeout: 0.1); XCTFail("no timeout") } catch { XCTAssertEqual((error as? HerdrError)?.kind, "timeout") }
+        await fulfillment(of: [suspected], timeout: 2)
+    }
+
+    func testTypingIntoSilenceRaisesSuspicion() async throws {
+        let (c, t) = try await connected()
+        c.typingTimeout = 0.2
+        async let attached = c.attach(terminal: "t1", cols: 80, rows: 24)
+        let f = try await t.waitFor { !$0.isEmpty }
+        let id = try XCTUnwrap(try JSONValue.parse(f[0].payload)["id"].int)
+        t.reply(id, ["channel": 7, "terminal": ["address": "t1"]])
+        let s = try await attached
+        let quiet = expectation(description: "echoed"); quiet.isInverted = true
+        c.onSuspect = { quiet.fulfill() }
+        s.write(Data("a".utf8))
+        try await Task.sleep(for: .milliseconds(50))
+        t.feed(Frame(channel: 7, kind: 0, payload: Data("a".utf8)))
+        await fulfillment(of: [quiet], timeout: 0.4)
+        let suspected = expectation(description: "silent")
+        c.onSuspect = { suspected.fulfill() }
+        s.write(Data("b".utf8))
+        await fulfillment(of: [suspected], timeout: 2)
+    }
+
     func testHelloChecks() {
         XCTAssertThrowsError(try HerdrClient.check(hello: ["result": ["generation": 1, "version": "0.1.9", "methods": []]]))
         XCTAssertThrowsError(try HerdrClient.check(hello: ["result": ["generation": 2, "version": "0.2.0", "methods": []]]))
