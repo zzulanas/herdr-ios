@@ -70,6 +70,8 @@ public struct TerminalRecord: Identifiable, Equatable, Sendable {
     /// Status word from OSC 7501 ("working", "blocked", "done", "idle", "error", ...); nil = plain shell.
     public var statusWord: String? { raw["status"]["state"].string }
     public var statusApp: String? { raw["status"]["app"].string }
+    /// What the program says it is doing or asking ("approve Bash: npm test"); "" = it didn't say.
+    public var statusMessage: String { raw["status"]["msg"].string ?? "" }
     public var parent: String? { raw["parent"].string }
     public var name: String? { raw["name"].string }
     public var turn: UInt64 { raw["turn"].uint64 ?? 0 }
