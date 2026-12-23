@@ -19,6 +19,12 @@ public final class HerdrClient: @unchecked Sendable {
         set { lock.withLock { _onDisconnect = newValue } }
     }
     private var _onDisconnect: ((HerdrError) -> Void)?
+    /// The link may be dead: a call got no answer in time, or typed keys brought
+    /// no bytes back. Runs on `callbackQueue`; `probe()` settles it. Set before `connect()`.
+    public var onSuspect: (() -> Void)?
+    /// How long typed keys may go without a single byte coming back.
+    public var typingTimeout: TimeInterval = 5
+    private var typingCheck = false
 
     public private(set) var hello: HelloInfo?
     /// Remote stderr so far (capped), for failure screens.
@@ -180,7 +186,8 @@ public final class HerdrClient: @unchecked Sendable {
                 }
                 send(Frame(channel: 0, kind: FrameKind.data, payload: msg.encoded()))
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
-                    self?.finish(id, .failure(HerdrError(kind: "timeout", message: "\(method) timed out after \(Int(timeout)) s")))
+                    guard let self, self.finish(id, .failure(HerdrError(kind: "timeout", message: "\(method) timed out after \(Int(timeout)) s"))) else { return }
+                    self.suspect()
                 }
             }
         } onCancel: {
@@ -201,9 +208,39 @@ public final class HerdrClient: @unchecked Sendable {
         send(Frame(channel: 0, kind: FrameKind.data, payload: msg.encoded()))
     }
 
-    private func finish(_ id: UInt64, _ result: Result<JSONValue, Error>) {
-        guard let cont = lock.withLock({ pending.removeValue(forKey: id) }) else { return }
+    @discardableResult
+    private func finish(_ id: UInt64, _ result: Result<JSONValue, Error>) -> Bool {
+        guard let cont = lock.withLock({ pending.removeValue(forKey: id) }) else { return false }
         cont.resume(with: result)
+        return true
+    }
+
+    // MARK: Is it still there?
+
+    /// Asks the core for a sign of life. Any bytes received meanwhile count, so a
+    /// slow but working link isn't taken for a dead one.
+    public func probe(timeout: TimeInterval = 5) async -> Bool {
+        let start = Date()
+        if (try? await call("server.status", timeout: timeout)) != nil { return true }
+        return lock.withLock { mode == .framed && lastReceive > start }
+    }
+
+    private func suspect() {
+        callbackQueue.async { [weak self] in
+            guard let self, self.isConnected else { return }
+            self.onSuspect?()
+        }
+    }
+
+    /// Keys were typed: something (an echo, any event) should come back soon.
+    private func expectBytes() {
+        let sent = Date()
+        guard lock.withLock({ if typingCheck { return false }; typingCheck = true; return true }) else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + typingTimeout) { [weak self] in
+            guard let self else { return }
+            let silent = self.lock.withLock { self.typingCheck = false; return self.lastReceive < sent }
+            if silent { self.suspect() }
+        }
     }
 
     static func rpcError(_ e: JSONValue) -> HerdrError {
@@ -308,6 +345,7 @@ public final class HerdrClient: @unchecked Sendable {
             return
         }
         send(Frame(channel: ch, kind: kind, payload: payload))
+        if kind == FrameKind.data { expectBytes() }
     }
 
     private func send(_ f: Frame) {

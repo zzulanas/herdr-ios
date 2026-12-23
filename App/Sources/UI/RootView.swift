@@ -58,7 +58,7 @@ struct RootView: View {
             #if DEBUG
             if AppStore.isDemo { store.loadDemo(); return }
             #endif
-            if store.phase == .idle, let m = store.activeMachine { store.connect(to: m) }
+            if store.phase == .idle, let m = store.activeMachine { store.connect(to: m, trigger: .coldLaunch) }
         }
     }
 

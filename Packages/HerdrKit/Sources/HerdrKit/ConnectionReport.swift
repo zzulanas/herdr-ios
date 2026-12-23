@@ -1,0 +1,301 @@
+import Foundation
+
+/// How far away an address is, as far as its text tells.
+public enum AddressKind: String, Codable, Sendable {
+    case tailnet, `private`, local, loopback, `public`, name
+
+    public init(_ host: String) {
+        let h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]. "))
+        if h == "localhost" || h == "::1" { self = .loopback; return }
+        let parts = h.split(separator: ".", omittingEmptySubsequences: false).map { UInt8($0) }
+        if parts.count == 4, let a = parts[0], let b = parts[1], parts[2] != nil, parts[3] != nil {
+            switch (a, b) {
+            case (127, _): self = .loopback
+            case (100, 64...127): self = .tailnet
+            case (10, _), (192, 168), (172, 16...31), (169, 254): self = .private
+            default: self = .public
+            }
+            return
+        }
+        if h.contains(":") {
+            if h.hasPrefix("fd7a:115c:a1e0:") { self = .tailnet }
+            else if h.hasPrefix("fe80:") || h.hasPrefix("fc") || h.hasPrefix("fd") { self = .private }
+            else { self = .public }
+            return
+        }
+        if h.hasSuffix(".ts.net") { self = .tailnet }
+        else if h.hasSuffix(".local") { self = .local }
+        else { self = .name }
+    }
+}
+
+/// Why a connection attempt ended. A closed list on purpose: the log keeps
+/// these words, so no text from an error or the remote can end up in it.
+public enum ConnectFailure: String, Codable, Error, Sendable, CaseIterable {
+    case badPort, unknownHost, refused
+    /// TCP got no answer in time.
+    case noAnswer
+    case noRoute
+    /// TCP connected, but the SSH login ran out of time.
+    case tooSlow
+    /// It hung up between its host key and the login.
+    case droppedAtLogin
+    /// ...again and again, so Herdr stopped.
+    case hungUpAtLogin
+    case loginRefused, hostKeyChanged, noKey
+    case coreMissing, coreOutdated
+    /// SSH is up; herdr-core didn't reply.
+    case coreSilent
+    /// The connection dropped before it was ready.
+    case dropped
+    case other
+
+    /// Trying again by itself could work.
+    public var retryable: Bool {
+        switch self {
+        case .badPort, .hungUpAtLogin, .loginRefused, .hostKeyChanged, .noKey, .coreMissing, .coreOutdated: false
+        default: true
+        }
+    }
+
+    /// Nothing at the address was heard from.
+    var silent: Bool { [.unknownHost, .noAnswer, .noRoute, .other].contains(self) }
+
+    /// From what `HerdrClient.connect` and its calls throw.
+    public init(_ error: Error) {
+        if let f = error as? ConnectFailure { self = f; return }
+        switch (error as? HerdrError)?.kind {
+        case "auth": self = .loginRefused
+        case "not_installed": self = .coreMissing
+        case "needs_update": self = .coreOutdated
+        case "timeout": self = .coreSilent
+        case "lost", "closed", "not_connected", "parse_error": self = .dropped
+        default: self = .other
+        }
+    }
+}
+
+/// The sentence for a failed connection. Says only what was observed.
+public struct FailureMessage: Sendable {
+    public var failure: ConnectFailure
+    /// The machine's name, as the person calls it.
+    public var name: String
+    public var host: String
+    public var port: Int
+    public var user: String
+    public var network: NetworkState?
+    /// Herdr goes on trying by itself.
+    public var retrying: Bool
+    /// The failure's own explanation, for the ones that carry detail (a changed host key, a core version).
+    public var detail: String?
+
+    public init(failure: ConnectFailure, name: String, host: String, port: Int, user: String,
+                network: NetworkState? = nil, retrying: Bool = false, detail: String? = nil) {
+        self.failure = failure; self.name = name; self.host = host; self.port = port; self.user = user
+        self.network = network; self.retrying = retrying; self.detail = detail
+    }
+
+    public var text: String {
+        if failure.silent, let s = networkText { return s }
+        switch failure {
+        case .badPort: return "Port \(port) isn't a valid port. Use a number from 1 to 65535."
+        case .unknownHost: return "Couldn't look up \(host). Check your network, the spelling, and Tailscale if it's a Tailscale name."
+        case .refused: return "\(name) is up but refused SSH on port \(port)."
+        case .tooSlow: return "\(name) answered, but the connection is too slow." + (retrying ? " Still trying." : "")
+        case .noAnswer: return "\(host) didn't answer."
+        case .droppedAtLogin:
+            return "\(name) hung up during the login." + (retrying ? "" : " It may be refusing the key or password for \(user).")
+        case .hungUpAtLogin:
+            return "\(name) keeps hanging up during the login, so Herdr stopped trying. It may be refusing the key or password for \(user). Check them, then tap Retry."
+        case .loginRefused:
+            return "\(name) didn't accept the login for \(user). Add this app's public key to ~/.ssh/authorized_keys, or use a password."
+        case .coreMissing: return "herdr-core isn't installed on \(name). Install it in ~/.local/bin."
+        case .coreSilent: return "SSH works, but herdr-core on \(name) didn't reply."
+        case .dropped: return "The connection to \(name) dropped."
+        case .hostKeyChanged, .coreOutdated, .noKey: return detail ?? "Couldn't connect to \(name)."
+        case .noRoute, .other: return "Couldn't reach \(name)."
+        }
+    }
+
+    /// Only for failures where nothing answered: otherwise the network did its job.
+    private var networkText: String? {
+        guard let n = network else { return nil }
+        if !n.satisfied {
+            switch n.reason {
+            case .cellularDenied: return "Cellular data is off for Herdr. Turn it on in Settings > Cellular."
+            case .localNetworkDenied:
+                return "Herdr isn't allowed on your local network. Turn it on in Settings > Privacy & Security > Local Network."
+            default: return "No internet connection." + (retrying ? " Herdr will reconnect when it's back." : "")
+            }
+        }
+        switch AddressKind(host) {
+        case .tailnet where !n.tunnel:
+            return "Tailscale isn't connected on this phone. Open Tailscale and connect."
+        case .tailnet where failure == .noAnswer:
+            return "Tailscale is on, but \(name) didn't answer. Check that \(name) is awake, or turn Tailscale off and on."
+        case .private, .local:
+            guard n.cellular, !n.wifi else { return nil }
+            return "\(host) is a home-network address, and this phone is on cellular. Use the machine's Tailscale address."
+        default: return nil
+        }
+    }
+}
+
+/// The last connection attempts, to find out why one failed. Structured, with
+/// no free text: no passwords, keys, user names, terminal text or remote output.
+public struct ConnectionLog: Codable, Equatable, Sendable {
+    public enum Step: String, Codable, Sendable { case key, login, hello, ready }
+
+    public struct Entry: Codable, Equatable, Sendable, Identifiable {
+        public var id: Int
+        public var date: Date
+        public var trigger: ConnectionMachine.Trigger
+        /// Whose attempt it was, to forget it with the machine. Never shown.
+        public var machine: UUID?
+        public var host: String
+        public var port: Int
+        /// nil: iOS hadn't said yet.
+        public var network: Network?
+        public var steps: [Mark] = []
+        public var outcome: Outcome?
+        /// Seconds from the start to the outcome.
+        public var took: TimeInterval?
+        public var retryIn: TimeInterval?
+    }
+    public struct Network: Codable, Equatable, Sendable {
+        public var satisfied, wifi, cellular, expensive, tunnel: Bool
+        public init(_ n: NetworkState) {
+            satisfied = n.satisfied; wifi = n.wifi; cellular = n.cellular; expensive = n.expensive; tunnel = n.tunnel
+        }
+    }
+    public struct Mark: Codable, Equatable, Sendable { public var step: Step; public var at: TimeInterval }
+    public enum Outcome: Codable, Equatable, Sendable {
+        case connected
+        case failed(ConnectFailure)
+        /// A newer attempt, a disconnect or the background ended it.
+        case abandoned
+    }
+
+    public static let limit = 50
+    public private(set) var entries: [Entry] = []
+    private var next = 1
+
+    public init() {}
+
+    /// Starts an entry and returns its number.
+    public mutating func begin(_ trigger: ConnectionMachine.Trigger, host: String, port: Int, network: NetworkState?,
+                               machine: UUID? = nil, at date: Date = Date()) -> Int {
+        // "user@host" typed as the host: the user name stays out.
+        let host = host.split(separator: "@").last.map(String.init) ?? host
+        entries.append(Entry(id: next, date: date, trigger: trigger, machine: machine, host: host, port: port, network: network.map(Network.init)))
+        if entries.count > Self.limit { entries.removeFirst(entries.count - Self.limit) }
+        next += 1
+        return next - 1
+    }
+
+    /// On a cold launch iOS describes the network just after the first dial. An entry keeps the first word it gets.
+    public mutating func note(_ network: NetworkState, for id: Int) {
+        edit(id) { if $0.network == nil { $0.network = Network(network) } }
+    }
+
+    public mutating func mark(_ step: Step, for id: Int, after: TimeInterval) {
+        edit(id) { if $0.outcome == nil { $0.steps.append(Mark(step: step, at: after)) } }
+    }
+
+    /// The first outcome stands.
+    public mutating func end(_ outcome: Outcome, for id: Int, after: TimeInterval, retryIn: TimeInterval? = nil) {
+        edit(id) { if $0.outcome == nil { $0.outcome = outcome; $0.took = after; $0.retryIn = retryIn } }
+    }
+
+    /// A removed machine's addresses go with it.
+    public mutating func forget(machine: UUID) { entries.removeAll { $0.machine == machine } }
+
+    private mutating func edit(_ id: Int, _ change: (inout Entry) -> Void) {
+        if let i = entries.lastIndex(where: { $0.id == id }) { change(&entries[i]) }
+    }
+
+    /// Newest first. `masked` for copying: the text may end up in a public issue.
+    public func text(header: String, masked: Bool) -> String {
+        ([header] + entries.reversed().map { $0.text(masked: masked) }).joined(separator: "\n")
+    }
+
+    /// The kind of address, without the address.
+    static func mask(_ host: String) -> String {
+        switch AddressKind(host) {
+        case .tailnet: host.lowercased().hasSuffix(".ts.net") ? "*.ts.net" : host.contains(":") ? "fd7a:…" : "100.x.x.x"
+        case .private: "private address"
+        case .local: "*.local"
+        case .loopback: "loopback"
+        case .public: "public address"
+        case .name: "host name"
+        }
+    }
+}
+
+extension ConnectionLog.Entry {
+    public func text(masked: Bool) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MM-dd HH:mm:ss"
+        var line = "#\(id) \(f.string(from: date)) \(trigger.words)"
+        if let n = network {
+            let kind = !n.satisfied ? "no network" : n.wifi && n.cellular ? "Wi-Fi + cellular" : n.wifi ? "Wi-Fi" : n.cellular ? "cellular" : "other network"
+            line += " | \(kind) | tunnel: \(n.tunnel ? "yes" : "no")" + (n.expensive ? " | expensive" : "")
+        }
+        line += "\n  \(masked ? ConnectionLog.mask(host) + (port == 22 ? ":22" : ", other port") : "\(host):\(port)")"
+        if !masked { line += " (\(AddressKind(host).rawValue))" }
+        for s in steps { line += ", \(s.step.rawValue) \(Self.seconds(s.at))" }
+        switch outcome {
+        case .connected: line += "\n  connected in \(Self.seconds(took ?? 0))"
+        case .failed(let why):
+            line += "\n  failed after \(Self.seconds(took ?? 0)): \(why.words)"
+            if let retryIn { line += ", retry in \(Self.seconds(retryIn))" }
+        case .abandoned: line += "\n  dropped after \(Self.seconds(took ?? 0))"
+        case nil: line += "\n  in progress"
+        }
+        return line
+    }
+
+    private static func seconds(_ t: TimeInterval) -> String {
+        String(format: t < 10 ? "%.2f s" : "%.0f s", locale: Locale(identifier: "en_US_POSIX"), t)
+    }
+}
+
+extension ConnectionMachine.Trigger {
+    public var words: String {
+        switch self {
+        case .coldLaunch: "app opened"
+        case .user: "asked to connect"
+        case .retry: "automatic retry"
+        case .offlineCheck: "check while offline"
+        case .networkChange: "network changed"
+        case .tunnelAppeared: "tunnel appeared"
+        case .returnedToApp: "returned to app"
+        case .linkLost: "connection lost"
+        case .probeFailed: "link stopped answering"
+        }
+    }
+}
+
+extension ConnectFailure {
+    /// For the log.
+    public var words: String {
+        switch self {
+        case .badPort: "bad port"
+        case .unknownHost: "host not found"
+        case .refused: "TCP refused"
+        case .noAnswer: "TCP got no answer"
+        case .noRoute: "no route"
+        case .tooSlow: "answered, SSH login timed out"
+        case .droppedAtLogin, .hungUpAtLogin: "hung up during login"
+        case .loginRefused: "login refused"
+        case .hostKeyChanged: "host key changed"
+        case .noKey: "app key unavailable"
+        case .coreMissing: "herdr-core not installed"
+        case .coreOutdated: "herdr-core version mismatch"
+        case .coreSilent: "herdr-core didn't reply"
+        case .dropped: "dropped while connecting"
+        case .other: "other SSH error"
+        }
+    }
+}

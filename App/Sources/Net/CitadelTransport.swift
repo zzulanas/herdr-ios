@@ -3,6 +3,7 @@ import HerdrKit
 import Citadel
 import Crypto
 import NIOCore
+import NIOPosix
 import NIOSSH
 
 /// `ByteTransport` over an SSH exec channel (no PTY) running
@@ -16,7 +17,14 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
     let host: String, port: Int, user: String
     /// The SSH connection is up (logged in); herdr-core is about to start. Set before `start`.
     var onOpen: (@Sendable () -> Void)?
+    /// The machine showed its host key: something is there and speaks SSH. Set before `start`.
+    var onHostKey: (@Sendable () -> Void)?
+    /// Below Citadel's fixed 10 s for TCP and login together, so the two can be told apart.
+    static let tcpLimit = TimeAmount.seconds(8)
     private let auth: Auth
+    /// This attempt's own event loop. Citadel can't cancel a login, and leaves the socket
+    /// open when one times out; shutting the loop down closes it.
+    private let loop = AttemptLoop()
     private let lock = NSLock()
     private var client: SSHClient?
     private var writer: TTYStdinWriter?
@@ -33,8 +41,10 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
                onClose: @escaping @Sendable (Error?) -> Void) async throws {
         // The form checks this too; a machine saved by an older version may still have a bad port.
         guard (1...65535).contains(port) else {
-            throw HerdrError(code: -1, kind: "unreachable", message: "Port \(port) isn't a valid port", hint: "use a number from 1 to 65535")
+            throw ConnectFailure.badPort
         }
+        guard loop.enter(toLogIn: true) else { throw HerdrError(code: -1, kind: "closed", message: "Disconnected") }
+        defer { loop.leave() }
         let method: SSHAuthenticationMethod = switch auth {
         case .key(let k): .ed25519(username: user, privateKey: k)
         case .password(let p): .passwordBased(username: user, password: p)
@@ -43,22 +53,33 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
         do {
             client = try await SSHClient.connect(
                 host: host, port: port, authenticationMethod: method,
-                hostKeyValidator: .custom(HostKeys.Validator(host: host, port: port)),
-                reconnect: .never, connectTimeout: .seconds(12))
+                hostKeyValidator: .custom(HostKeys.Validator(host: host, port: port, onKey: { [loop, onHostKey] in
+                    loop.lookupDone()
+                    onHostKey?()
+                })),
+                reconnect: .never, group: loop.group, connectTimeout: Self.tcpLimit)
         } catch {
-            throw Self.friendly(error, host: host, port: port, user: user)
+            // Only TCP's own limit can strike while a name is still being looked up.
+            let unsure = if case .connectTimeout(Self.tcpLimit)? = error as? ChannelError { true } else { false }
+            if !unsure || (try? SocketAddress(ipAddress: host, port: port)) != nil { loop.lookupDone() }
+            loop.end()
+            throw Self.reason(error)
         }
+        // Closed meanwhile, and this thread came late: the loop took the connection with it.
+        guard loop.loggedIn() else { throw HerdrError(code: -1, kind: "closed", message: "Disconnected") }
         let isClosed: Bool = lock.withLock {
             self.client = client; self.onClose = onClose; return closed
         }
-        if isClosed { try? await client.close(); throw HerdrError(code: -1, kind: "closed", message: "Disconnected") }
+        // The command holds the loop until the channel's last word.
+        if isClosed || !loop.enter() { try? await client.close(); loop.end(); throw HerdrError(code: -1, kind: "closed", message: "Disconnected") }
 
         onOpen?()
 
         // The exec channel lives in this task; `start` returns once stdin is writable.
         try await withCheckedThrowingContinuation { (ready: CheckedContinuation<Void, Error>) in
             let readyOnce = Once(ready)
-            let t = Task.detached { [weak self] in
+            let t = Task.detached { [weak self, loop] in
+                defer { loop.leave() }
                 var failure: Error?
                 do {
                     try await client.withExec(herdrConnectCommand) { inbound, outbound in
@@ -86,6 +107,8 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
     }
 
     func write(_ data: Data) async throws {
+        guard loop.enter() else { throw HerdrError.lost }
+        defer { loop.leave() }
         guard let w = lock.withLock({ closed ? nil : writer }) else { throw HerdrError.lost }
         try await w.write(ByteBuffer(bytes: data))
     }
@@ -94,11 +117,11 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
         let (t, c, cb): (Task<Void, Never>?, SSHClient?, (@Sendable (Error?) -> Void)?) = lock.withLock {
             guard !closed else { return (nil, nil, nil) }
             closed = true
-            defer { onClose = nil; writer = nil }
+            defer { onClose = nil; writer = nil; client = nil }
             return (task, client, onClose)
         }
         t?.cancel()
-        if let c { Task.detached { try? await c.close() } }
+        shut(c)
         cb?(nil)
     }
 
@@ -106,21 +129,95 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
         let (c, cb): (SSHClient?, (@Sendable (Error?) -> Void)?) = lock.withLock {
             guard !closed else { return (nil, nil) }
             closed = true
-            defer { onClose = nil; writer = nil }
+            defer { onClose = nil; writer = nil; client = nil }
             return (client, onClose)
         }
-        if let c { Task.detached { try? await c.close() } }
+        shut(c)
         cb?(err)
     }
 
-    /// SSH failures in words a person can act on.
-    static func friendly(_ error: Error, host: String, port: Int, user: String) -> Error {
-        if error is HostKeys.Mismatch { return error }
-        if let e = error as? SSHClientError, case .allAuthenticationOptionsFailed = e {
-            return HerdrError(code: -1, kind: "auth", message: "\(host) didn't accept the login for \(user)",
-                              hint: "add this app's public key to ~/.ssh/authorized_keys, or use a password")
+    /// Closes the connection, then its loop. Without a connection yet, `end` cuts the login short.
+    private func shut(_ c: SSHClient?) {
+        guard let c else { loop.end(); return }
+        Task.detached { [loop] in
+            try? await c.close()
+            loop.end()
         }
-        return HerdrError.ssh(String(describing: error), host: host, port: port)
+    }
+
+    /// What the error proves about the connection, and no more.
+    static func reason(_ error: Error) -> Error {
+        if error is HostKeys.Mismatch { return error }
+        if let e = error as? SSHClientError, case .allAuthenticationOptionsFailed = e { return ConnectFailure.loginRefused }
+        // Two timers throw this. Citadel's login timer is only heard once TCP has connected.
+        if let e = error as? ChannelError, case .connectTimeout(let limit) = e {
+            return limit == tcpLimit ? ConnectFailure.noAnswer : ConnectFailure.tooSlow
+        }
+        if let e = error as? NIOConnectionError {
+            let codes = e.connectionErrors.compactMap { ($0.error as? IOError)?.errnoCode }
+            if codes.contains(ECONNREFUSED) { return ConnectFailure.refused }
+            if codes.contains(ETIMEDOUT) { return ConnectFailure.noAnswer }
+            if !codes.isEmpty { return ConnectFailure.noRoute }
+            if e.connectionErrors.isEmpty, e.dnsAError != nil || e.dnsAAAAError != nil { return ConnectFailure.unknownHost }
+        }
+        return HerdrError(code: -1, kind: "ssh", message: "SSH error", hint: String(describing: error))
+    }
+}
+
+/// One attempt's event loop, shut down exactly once, when nothing can need it any more.
+///
+/// A loop that is gone never answers, so whatever still waits for it would hang (and NIO
+/// traps on it in Debug builds). Hence the count of users. The exception is a login that
+/// is under way: ending it is the point, and by then NIO fails it properly.
+final class AttemptLoop: @unchecked Sendable {
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    private let lock = NSLock()
+    private var users = 0
+    private var ended = false
+    private var shut = false
+    /// NIO looks names up on another thread, which reports back to the loop.
+    private var lookingUp = false
+    private var loggingIn = false
+
+    /// How long a lookup may still run after the attempt has given up. The system gives up sooner.
+    private static let lookupLimit: TimeInterval = 90
+
+    func enter(toLogIn: Bool = false) -> Bool {
+        lock.withLock {
+            if ended { return false }
+            users += 1
+            if toLogIn { lookingUp = true; loggingIn = true }
+            return true
+        }
+    }
+    func leave() { change { users -= 1 } }
+    func lookupDone() { change { lookingUp = false } }
+    /// False: too late, the loop is shutting down, and using the connection would wait on it for good.
+    func loggedIn() -> Bool {
+        lock.withLock {
+            lookingUp = false; loggingIn = false
+            return !shut
+        }
+    }
+
+    /// No new users; shuts down as soon as the present ones allow.
+    func end() {
+        let wait: Bool = lock.withLock { defer { ended = true }; return !ended && lookingUp }
+        change {}
+        if wait { DispatchQueue.global().asyncAfter(deadline: .now() + Self.lookupLimit) { self.lookupDone() } }
+    }
+
+    deinit { if !shut { group.shutdownGracefully(queue: .global()) { _ in } } }
+
+    private func change(_ edit: () -> Void) {
+        let now: Bool = lock.withLock {
+            edit()
+            guard ended, !shut, !lookingUp, users == 0 || loggingIn else { return false }
+            shut = true
+            return true
+        }
+        // Never on the loop itself. The moment's delay lets Citadel's own last callbacks through.
+        if now { DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { [group] in group.shutdownGracefully(queue: .global()) { _ in } } }
     }
 }
 

@@ -271,20 +271,7 @@ struct FailureView: View {
                 if let m = store.activeMachine {
                     Text(verbatim: "\(m.user)@\(m.host):\(m.port)").font(HF.mono(12.5)).foregroundStyle(HC.dim)
                 }
-                if !store.diagnostics.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Diagnostics").herdrSectionHeader()
-                        ScrollView {
-                            Text(store.diagnostics)
-                                .font(HF.mono(11.5)).foregroundStyle(HC.muted)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .frame(maxHeight: 220)
-                    }
-                    .padding(14)
-                    .herdrCard()
-                }
+                RetryStatus()
                 GlassEffectContainer {
                     HStack(spacing: 12) {
                         Button { editing = true } label: { Label("Edit machine", systemImage: "server.rack") }
@@ -313,13 +300,38 @@ struct FailureView: View {
                         Text("Pinned: \(store.hostKeyFingerprint(m) ?? "none"). Only do this if \(m.host) was reinstalled; the next key it presents will be trusted.")
                     }
                 }
-                Text("Check that the host is reachable (e.g. Tailscale is on), the key is in authorized_keys, and herdr-core is installed in ~/.local/bin.")
-                    .font(HF.ui(13)).foregroundStyle(HC.dim).multilineTextAlignment(.center)
-                    .padding(.top, 6)
+                diagnostics
+                if store.link.state == .paused(.neverConnected) {
+                    Text("Check that the host is reachable (e.g. Tailscale is on), the key is in authorized_keys, and herdr-core is installed in ~/.local/bin.")
+                        .font(HF.ui(13)).foregroundStyle(HC.dim).multilineTextAlignment(.center)
+                        .padding(.top, 6)
+                }
             }
             .padding(.horizontal, 24)
             .frame(maxWidth: 560)
             .frame(maxWidth: .infinity)
+        }
+    }
+
+    @ViewBuilder private var diagnostics: some View {
+        if !store.diagnostics.isEmpty || !store.connectionLog.entries.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Diagnostics").herdrSectionHeader()
+                    Spacer()
+                    if !store.connectionLog.entries.isEmpty {
+                        CopyLogButton().buttonStyle(.glass).font(HF.ui(13, .medium))
+                    }
+                }
+                if !store.diagnostics.isEmpty {
+                    Text(store.diagnostics)
+                        .font(HF.mono(11.5)).foregroundStyle(HC.fg)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if !store.connectionLog.entries.isEmpty { ConnectionLogView() }
+            }
+            .padding(14)
+            .herdrCard()
         }
     }
 }

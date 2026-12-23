@@ -47,6 +47,10 @@ final class Push {
     }()
 
     func refreshAuthorization() async {
+        #if DEBUG
+        // HERDR_DEBUG_SLOW_PERMISSION: seconds iOS takes to say whether notifications are allowed.
+        if let t = ProcessInfo.processInfo.environment["HERDR_DEBUG_SLOW_PERMISSION"].flatMap(Double.init) { try? await Task.sleep(for: .seconds(t)) }
+        #endif
         authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 

@@ -116,6 +116,8 @@ final class TerminalController: NSObject, TerminalViewDelegate {
     @ObservationIgnored private var restoreSize: (cols: Int, rows: Int)?
     @ObservationIgnored private var active = false
     @ObservationIgnored private var attachTask: Task<Void, Never>?
+    /// In a row; after a few, say so instead of "Reattaching…" for good.
+    @ObservationIgnored private var attachTimeouts = 0
     @ObservationIgnored private let observers = ObserverBag()
     @ObservationIgnored private var fontSize: CGFloat
     @ObservationIgnored private var viewportIfLoaded: TerminalViewport?
@@ -219,6 +221,13 @@ final class TerminalController: NSObject, TerminalViewDelegate {
                 // updates store.phase, so trust the error's kind too.
                 let kind = (error as? HerdrError)?.kind
                 if store.phase != .connected || kind == "lost" || kind == "closed" || kind == "not_connected" { self.phase = .lost }
+                else if kind == "timeout", self.attachTimeouts < 3 {
+                    // The store is checking the link. Dead: it reconnects and we reattach then.
+                    // Alive: nothing will tell us, so try again once the check is over.
+                    self.attachTimeouts += 1
+                    self.phase = .lost
+                    self.reattachAfterCheck()
+                }
                 else if (error as? HerdrError)?.kind == "unavailable" {
                     // Lost keep:true program: the core restarts it; reattach after `restarted` (SPEC §2).
                     self.phase = .restarting
@@ -227,8 +236,18 @@ final class TerminalController: NSObject, TerminalViewDelegate {
         }
     }
 
+    private func reattachAfterCheck() {
+        attachTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))     // longer than the 5 s probe
+            guard let self, !Task.isCancelled else { return }
+            self.attachTask = nil
+            if self.active, self.phase == .lost, self.store?.phase == .connected { self.start() }
+        }
+    }
+
     private func wire(_ s: TerminalStream) {
         attachTask = nil
+        attachTimeouts = 0
         stream = s
         s.onData = { [weak self] d in self?.enqueue(d) }
         s.onClose = { [weak self] reason in self?.closed(reason) }

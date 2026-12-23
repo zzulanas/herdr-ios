@@ -26,8 +26,9 @@ final class SetupTests: XCTestCase {
     }
 
     /// Demo data with Settings open.
-    private func launchSettings() -> XCUIApplication {
+    private func launchSettings(env: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication()
+        for (k, v) in env { app.launchEnvironment[k] = v }
         app.launchEnvironment["HERDR_DEMO"] = "1"
         app.launchEnvironment["HERDR_DEBUG_OPEN"] = "settings"
         app.launchArguments += ["-machines", "<5b5d>"] + themeArgs   // no saved machines: the demo adds its own
@@ -75,6 +76,13 @@ final class SetupTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Checking…"].exists)
         again.tap()
         XCTAssertTrue(app.staticTexts["Couldn't check"].waitForExistence(timeout: 10), "the second check never ended")
+    }
+
+    /// The check used to wait for iOS to answer about the permission first.
+    func testNotifierStatusCheckDoesNotWaitForThePermission() {
+        let app = launchSettings(env: ["HERDR_DEBUG_SLOW_PERMISSION": "60"])
+        XCTAssertTrue(app.staticTexts["Couldn't check"].waitForExistence(timeout: 15), "still waiting for the permission")
+        XCTAssertTrue(app.buttons["Check again"].exists)
     }
 
     // MARK: Failed connections
@@ -131,7 +139,7 @@ final class SetupTests: XCTestCase {
         let app = launch(host: "127.0.0.1")
         let edit = app.buttons["Edit machine"]
         XCTAssertTrue(edit.waitForExistence(timeout: 15), "no failure screen")
-        XCTAssertTrue(text(app, containing: "127.0.0.1 refused").exists)
+        XCTAssertTrue(text(app, containing: "my-box is up but refused SSH on port").exists)
         shot(app, "connect-failed")
         for port in ["11", "13"] {   // it must work every time, not once
             edit.tap()
@@ -193,7 +201,7 @@ final class SetupTests: XCTestCase {
 
     /// "Opening SSH" was ticked before SSH had opened.
     func testOpeningSSHIsNotTickedEarly() throws {
-        let listener = try NWListener(using: .tcp, on: .any)
+        let listener = try NWListener(using: .loopbackOnly, on: .any)
         let ready = expectation(description: "listening")
         var held: [NWConnection] = []
         listener.newConnectionHandler = { held.append($0); $0.start(queue: .main) }
@@ -212,6 +220,15 @@ final class SetupTests: XCTestCase {
 }
 
 // MARK: Shared by the demo tests
+
+extension NWParameters {
+    /// Listeners in tests are for this Mac only, never the network.
+    static var loopbackOnly: NWParameters {
+        let p = NWParameters.tcp
+        p.requiredInterfaceType = .loopback
+        return p
+    }
+}
 
 /// TEST_RUNNER_THEME=light|dark pins the app's theme for screenshots.
 let themeArgs: [String] = ProcessInfo.processInfo.environment["THEME"].map { ["-appearance", $0] } ?? []

@@ -49,6 +49,7 @@ struct SettingsView: View {
                         }
                         Button("Forget host key", role: .destructive) { confirmForget = m }
                     }
+                    NavigationLink("Connection log") { ConnectionLogScreen() }
                 }
                 .confirmationDialog("Forget the host key?", isPresented: Binding(get: { confirmForget != nil }, set: { if !$0 { confirmForget = nil } }),
                                     titleVisibility: .visible, presenting: confirmForget) { m in

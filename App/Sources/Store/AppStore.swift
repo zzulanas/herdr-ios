@@ -84,14 +84,26 @@ final class AppStore {
     // MARK: Private connection state
     @ObservationIgnored private var client: HerdrClient?
     @ObservationIgnored private var subscription: EventSubscription?
-    /// Bumped per connection attempt; callbacks from older ones are dropped.
-    @ObservationIgnored private var generation = 0
+    /// Decides when to dial, probe, wait and give up; `send(_:)` carries it out.
+    private(set) var link = ConnectionMachine()
+    /// Changes per connection attempt; callbacks from older ones are dropped.
+    private var generation: Int { link.generation }
     @ObservationIgnored private var connectTask: Task<Void, Never>?
-    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
-    @ObservationIgnored private var backgroundTask: Task<Void, Never>?
-    @ObservationIgnored private var attempt = 0
-    /// The person wants to be connected (false after an explicit disconnect).
-    @ObservationIgnored private var wantConnected = false
+    @ObservationIgnored private var linkTimers: [ConnectionMachine.TimerID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var graceID = UIBackgroundTaskIdentifier.invalid
+    @ObservationIgnored private let watcher = NetworkWatcher()
+    @ObservationIgnored private var network: NetworkState?
+    /// The recent attempts, for the failure screen and Settings.
+    private(set) var connectionLog = ConnectionLog()
+    /// When the next automatic try is due.
+    private(set) var nextRetry: Date?
+    @ObservationIgnored private var loggedThisLaunch = false
+    /// The running attempt's number in the log, and when it began.
+    @ObservationIgnored private var attempt: (id: Int, start: Date)?
+    /// Why we aren't connected, with the network as it was then.
+    @ObservationIgnored private var lastFailure: (what: ConnectFailure, detail: String?, network: NetworkState?)?
+    /// An automatic try after a failure: the failure stays on screen meanwhile.
+    @ObservationIgnored private var quietDial = false
     @ObservationIgnored private var sceneActive = true
     /// Skip alerts until the first snapshot after a connect has been absorbed.
     @ObservationIgnored private var alertsArmed = false
@@ -106,6 +118,19 @@ final class AppStore {
     init() {
         loadMachines()
         loadMachineState()
+        connectionLog = defaults.data(forKey: "connectionLog").flatMap { try? JSONDecoder().decode(ConnectionLog.self, from: $0) } ?? ConnectionLog()
+        send(.tunnel(NetworkWatcher.tunnelUp()))
+        watcher.start { [weak self] n in
+            guard let self else { return }
+            let first = self.network == nil
+            self.network = n
+            if first, let e = self.connectionLog.entries.last, self.loggedThisLaunch {
+                self.connectionLog.note(n, for: e.id)
+                self.saveLog()
+                self.showLinkState()        // the message may be able to say more now
+            }
+            self.send(.network(n))
+        }
         #if DEBUG
         if ProcessInfo.processInfo.environment["HERDR_DEBUG_AUTOCONNECT"] == "1", let m = currentMachine() {
             connect(to: m)
@@ -122,36 +147,15 @@ final class AppStore {
             let returned = !sceneActive
             #endif
             sceneActive = true
-            backgroundTask?.cancel(); backgroundTask = nil
             markSeenVisible()
             #if DEBUG
             if returned, debugReturned() { return }
             #endif
-            guard wantConnected, let m = currentMachine() else { return }
-            if client == nil || self.phase != .connected {
-                attempt = 0
-                startConnect(m, reconnecting: hello != nil)
-            } else {
-                // The socket may have died while suspended: probe it now rather than waiting for liveness.
-                let gen = generation
-                Task { [weak self] in
-                    do { _ = try await self?.client?.call("server.status", timeout: 4) } catch {
-                        guard let self, gen == self.generation, self.wantConnected else { return }
-                        self.connectionLost(HerdrError(code: -1, kind: "lost", message: "Lost the core", hint: "no answer after resuming"), gen: gen)
-                    }
-                }
-            }
+            send(.foreground)
         case .background:
             sceneActive = false
             saveAttentionNow()
-            guard client != nil, backgroundTask == nil else { return }
-            // iOS kills sockets in the background: close cleanly after a short grace.
-            let bgID = UIApplication.shared.beginBackgroundTask(withName: "herdr.disconnect")
-            backgroundTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(8))
-                if !Task.isCancelled, let self, !self.sceneActive { self.dropConnection(phase: .idle) }
-                UIApplication.shared.endBackgroundTask(bgID)
-            }
+            send(.background)     // closes the link after a short grace: iOS kills sockets in the background
         case .inactive:
             break
         @unknown default:
@@ -159,30 +163,25 @@ final class AppStore {
         }
     }
 
-    func connect(to machine: MachineConfig) {
+    func connect(to machine: MachineConfig, trigger: ConnectionMachine.Trigger = .user) {
         if !machines.contains(where: { $0.id == machine.id }) { machines.append(machine) }
         if activeMachineID != machine.id {
-            dropConnection(phase: .idle)
+            send(.disconnect)
             flushAttentionSave()
             activeMachineID = machine.id
             clearLiveState()
             loadMachineState()
         }
-        wantConnected = true
-        attempt = 0
-        startConnect(machine, reconnecting: false)
+        send(.connect(target(for: machine), trigger))
     }
 
     func reconnect() {
         guard let m = currentMachine() else { return }
-        wantConnected = true
-        attempt = 0
-        startConnect(m, reconnecting: hello != nil)
+        send(.retry(target(for: m)))
     }
 
     func disconnect() {
-        wantConnected = false
-        dropConnection(phase: .idle)
+        send(.disconnect)
     }
 
     func saveMachine(_ m: MachineConfig, password: String?) {
@@ -193,11 +192,11 @@ final class AppStore {
         // Possibly another box, also when it isn't the active one: unsent text was for the old one's agents.
         if let old, (old.host, old.port, old.user) != (m.host, m.port, m.user) { pending.forget(machine: m.id) }
         // Changed where/how we connect: reconnect with the new settings.
-        guard m.id == activeMachineID, let old, old != m, wantConnected else { return }
+        guard m.id == activeMachineID, let old, old != m, link.target != nil else { return }
         if (old.host, old.port, old.user) != (m.host, m.port, m.user) {
             // Possibly another box: nothing from the old session (terminals, seen
             // state, `hello`, which keeps failed connects retrying) applies to it.
-            dropConnection(phase: .idle)
+            send(.disconnect)
             saveAttentionTask?.cancel(); saveAttentionTask = nil
             defaults.removeObject(forKey: "attention." + m.id.uuidString)
             clearLiveState()
@@ -216,9 +215,11 @@ final class AppStore {
         }
         machines.removeAll { $0.id == id }
         pending.forget(machine: id)
+        connectionLog.forget(machine: id)
+        saveLog()
         KeyStore.setPassword(nil, for: id)
         HostKeys.forget(host: m.host, port: m.port)
-        for k in ["attention.", "view.", "home."] { defaults.removeObject(forKey: k + id.uuidString) }
+        for k in ["attention.", "view.", "home.", "reached."] { defaults.removeObject(forKey: k + id.uuidString) }
     }
 
     /// The app's own SSH public key, OpenSSH one-line form ("ssh-ed25519 AAAA... herdr-ios").
@@ -565,48 +566,132 @@ final class AppStore {
         return client
     }
 
-    private func startConnect(_ m: MachineConfig, reconnecting: Bool) {
-        reconnectTask?.cancel(); reconnectTask = nil
-        connectTask?.cancel()
-        teardownClient()
-        generation += 1
-        let gen = generation
-        // Synchronously, so no frame shows the idle/failure screen before the task runs.
+    // MARK: Carrying out what `link` decides
+
+    private static let clock = ContinuousClock()
+    private static let clockStart = clock.now
+    /// Seconds that keep counting while the phone sleeps.
+    private static var now: TimeInterval { (clock.now - clockStart) / .seconds(1) }
+
+    private func send(_ event: ConnectionMachine.Event) {
+        let before = link.state
+        let effects = link.handle(event, at: Self.now)
+        for e in effects { perform(e) }
+        if !effects.isEmpty || link.state != before { showLinkState() }
+    }
+
+    private func perform(_ effect: ConnectionMachine.Effect) {
+        switch effect {
+        case .dial(let gen, let trigger):
+            dial(gen, trigger)
+        case .closeLink:
+            closeLink()
+        case .probe(let gen, let probe):
+            let c = client
+            Task { [weak self] in
+                let alive = await c?.probe() ?? false
+                guard let self, gen == self.generation else { return }
+                if !alive { self.lastFailure = (.dropped, nil, self.network) }
+                self.send(.probeFinished(gen, probe: probe, alive: alive))
+            }
+        case .checkTunnel:
+            send(.tunnel(NetworkWatcher.tunnelUp()))
+        case .startTimer(let id, let token, let after):
+            linkTimers[id]?.cancel()
+            if id == .retry { nextRetry = Date().addingTimeInterval(after) }
+            if id == .grace, graceID == .invalid {
+                graceID = UIApplication.shared.beginBackgroundTask(withName: "herdr.disconnect") { [weak self] in
+                    MainActor.assumeIsolated { self?.endGrace() }
+                }
+            }
+            linkTimers[id] = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(after))
+                guard !Task.isCancelled, let self else { return }
+                self.send(.timer(id, token: token))
+                if id == .grace { self.endGrace() }
+            }
+        case .cancelTimer(let id):
+            linkTimers.removeValue(forKey: id)?.cancel()
+            if id == .retry { nextRetry = nil }
+            if id == .grace { endGrace() }
+        }
+    }
+
+    private func endGrace() {
+        guard graceID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(graceID)
+        graceID = .invalid
+    }
+
+    /// `phase` is what the views know of `link`.
+    private func showLinkState() {
+        let next: ConnectionPhase
+        switch link.state {
+        case .idle, .suspended: next = .idle
+        case .connected, .probing: next = .connected
+        case .dialing: return       // `dial` and its steps set it
+        case .offline: next = .failed(message(.noAnswer, nil, network))
+        case .waiting, .paused, .needsUser:
+            let f = lastFailure ?? (.dropped, nil, network)
+            next = .failed(message(f.what, f.detail, f.network ?? network))
+        }
+        connectStep = -1
+        guard phase != next else { return }
+        phase = next
+        if next == .connected { settleKeyCalls() }      // the new snapshot may show what became of a key
+    }
+
+    private func message(_ what: ConnectFailure, _ detail: String?, _ network: NetworkState?) -> String {
+        guard let m = currentMachine() else { return "Not connected" }
+        return FailureMessage(failure: what, name: machineTitle, host: m.host, port: m.port, user: m.user,
+                              network: network, retrying: link.retrying, detail: detail).text
+    }
+
+    private func target(for m: MachineConfig) -> ConnectionMachine.Target {
+        // `reached` is newer than some installs: there, a pinned key plus a learned home say the same.
+        let reached = defaults.string(forKey: "reached." + m.id.uuidString)
+        let before = reached == nil && hostKeyFingerprint(m) != nil && defaults.string(forKey: "home." + m.id.uuidString) != nil
+        return .init(id: "\(m.id) \(m.user)@\(m.host):\(m.port) \(m.usePassword)",
+                     known: before || reached == "\(m.host):\(m.port)", tailnet: AddressKind(m.host) == .tailnet)
+    }
+
+    private func dial(_ gen: Int, _ trigger: ConnectionMachine.Trigger) {
+        guard let m = currentMachine() else { return }
+        closeLink()
+        nextRetry = nil
         connectStep = 0
-        phase = .connecting(reconnecting ? "Reconnecting to \(m.host)" : "Opening SSH to \(m.host)")
-        connectTask = Task { [weak self] in await self?.runConnect(m, gen: gen, reconnecting: reconnecting) }
+        if case .failed = phase, trigger != .user, trigger != .coldLaunch { quietDial = true } else { quietDial = false }
+        // Synchronously, so no frame shows the idle/failure screen before the task runs.
+        if !quietDial { phase = .connecting(hello != nil ? "Reconnecting to \(m.host)" : "Opening SSH to \(m.host)") }
+        attempt = (connectionLog.begin(trigger, host: m.host, port: m.port, network: network, machine: m.id), Date())
+        loggedThisLaunch = true
+        saveLog()
+        connectTask = Task { [weak self] in await self?.runConnect(m, gen: gen) }
     }
 
     private func step(_ s: String, _ index: Int, _ gen: Int) -> Bool {
         guard gen == generation, !Task.isCancelled else { return false }
         connectStep = index
-        phase = .connecting(s)
+        if !quietDial { phase = .connecting(s) }
         return true
     }
 
-    private func runConnect(_ m: MachineConfig, gen: Int, reconnecting: Bool) async {
-        let verb = reconnecting ? "Reconnecting" : "Opening SSH"
-        guard step("\(verb) to \(m.host)", 0, gen) else { return }
+    private func runConnect(_ m: MachineConfig, gen: Int) async {
+        guard gen == generation, !Task.isCancelled else { return }      // outdated before it began
         let auth: CitadelTransport.Auth
         do {
             if m.usePassword, let pw = KeyStore.password(for: m.id) { auth = .password(pw) } else { auth = .key(try KeyStore.signingKey()) }
         } catch {
-            fail(error, gen: gen, retry: false); return
+            dialFailed(error, gen: gen); return
         }
-        let transport = CitadelTransport(host: m.host, port: m.port, user: m.user, auth: auth)
-        transport.onOpen = { [weak self] in
-            Task { @MainActor in
-                // SSH is up. Late if the core has already answered: never step back.
-                guard let self, self.connectStep == 0 else { return }
-                _ = self.step("Starting herdr-core", 1, gen)
-            }
-        }
-        let c = HerdrClient(transport: transport)
-        c.onDisconnect = { [weak self] err in self?.connectionLost(err, gen: gen) }
+        let c = HerdrClient(transport: transport(to: m, auth: auth, gen: gen))
+        c.onDisconnect = { [weak self] _ in self?.connectionLost(gen: gen) }
+        c.onSuspect = { [weak self] in self?.send(.callTimedOut(gen)) }
         client = c
         do {
             let info = try await c.connect()
             guard gen == generation else { c.close(); return }
+            mark(.hello, gen: gen)
             hello = info
             diagnostics = ""
 
@@ -621,69 +706,101 @@ final class AppStore {
             guard gen == generation else { return }
             applyDoc(d)
 
-            phase = .connected
-            settleKeyCalls()
-            connectStep = -1
+            // It may have dropped since that reply, while nobody was waiting for one.
+            guard c.isConnected else { throw HerdrError.lost }
             hostKeyMismatch = false
-            attempt = 0
+            lastFailure = nil
+            defaults.set("\(m.host):\(m.port)", forKey: "reached." + m.id.uuidString)
+            mark(.ready, gen: gen)
+            endAttempt(.connected)
+            send(.dialSucceeded(gen))
             Task { [weak self] in await self?.learnHome(gen: gen) }
         } catch {
             guard gen == generation else { return }
             diagnostics = c.stderrText
-            fail(error, gen: gen, retry: Self.isRetryable(error))
+            dialFailed(error, gen: gen)
         }
     }
 
-    private static func isRetryable(_ error: Error) -> Bool {
-        if error is HostKeys.Mismatch || error is KeyStore.KeyError { return false }
-        if let e = error as? HerdrError, ["auth", "needs_update", "not_installed"].contains(e.kind ?? "") { return false }
-        return true
+    private func transport(to m: MachineConfig, auth: CitadelTransport.Auth, gen: Int) -> ByteTransport {
+        #if DEBUG
+        if PlainTCPTransport.isOn { return PlainTCPTransport(host: m.host, port: m.port) }
+        #endif
+        let t = CitadelTransport(host: m.host, port: m.port, user: m.user, auth: auth)
+        t.onHostKey = { [weak self] in
+            let at = Date()
+            Task { @MainActor in
+                self?.mark(.key, gen: gen, at: at)
+                self?.send(.dialAnswered(gen))
+            }
+        }
+        t.onOpen = { [weak self] in
+            let at = Date()
+            Task { @MainActor in
+                self?.mark(.login, gen: gen, at: at)
+                // SSH is up. Late if the core has already answered: never step back.
+                guard let self, self.connectStep == 0 else { return }
+                _ = self.step("Starting herdr-core", 1, gen)
+            }
+        }
+        return t
     }
 
-    private func fail(_ error: Error, gen: Int, retry: Bool) {
+    private func dialFailed(_ error: Error, gen: Int) {
         guard gen == generation else { return }
-        teardownClient()
-        if !retry { reconnectTask?.cancel(); reconnectTask = nil }
-        hostKeyMismatch = error is HostKeys.Mismatch
-        connectStep = -1
-        phase = .failed((error as? LocalizedError)?.errorDescription ?? "\(error)")
-        // Only keep trying on our own when there's a session to get back to.
-        if retry, wantConnected, hello != nil { scheduleReconnect() }
-    }
-
-    private func connectionLost(_ error: HerdrError, gen: Int) {
-        // Only a live session is "lost": while connecting, runConnect's catch owns the error
-        // (otherwise a non-retryable failure would be replaced by an endless "Reconnecting").
-        guard gen == generation, phase == .connected else { return }
-        teardownClient()
-        alertsArmed = false
-        guard wantConnected else { phase = .idle; return }
-        connectStep = 0
-        phase = .connecting("Reconnecting")
-        if sceneActive { scheduleReconnect(immediate: attempt == 0) }
-    }
-
-    private func scheduleReconnect(immediate: Bool = false) {
-        guard wantConnected, sceneActive, let m = currentMachine() else { return }
-        reconnectTask?.cancel()
-        let delay = immediate ? 0.3 : min(15, pow(2, Double(min(attempt, 4))))   // 1, 2, 4, 8, 15 s
-        attempt += 1
-        reconnectTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let self, self.wantConnected, self.sceneActive else { return }
-            self.startConnect(m, reconnecting: true)
+        var what = error is HostKeys.Mismatch ? ConnectFailure.hostKeyChanged : error is KeyStore.KeyError ? .noKey : ConnectFailure(error)
+        let steps = connectionLog.entries.last { $0.id == attempt?.id }?.steps.map(\.step) ?? []
+        if what == .other || what == .dropped, let last = steps.last { what = last == .key ? .droppedAtLogin : .dropped }
+        let detail = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+        // On screen only: the log keeps to its own words.
+        if diagnostics.isEmpty, [.other, .dropped, .droppedAtLogin].contains(what) { diagnostics = detail }
+        hostKeyMismatch = what == .hostKeyChanged
+        lastFailure = (what, detail, network)
+        let ended = attempt
+        attempt = nil
+        send(.dialFailed(gen, retryable: what.retryable, atLogin: what == .droppedAtLogin))
+        if what == .droppedAtLogin, link.state == .needsUser {
+            lastFailure?.what = .hungUpAtLogin
+            showLinkState()
+        }
+        if let ended {
+            connectionLog.end(.failed(what), for: ended.id, after: Date().timeIntervalSince(ended.start),
+                              retryIn: nextRetry.map { max(0, $0.timeIntervalSinceNow) })
+            saveLog()
         }
     }
 
-    /// Closes the connection quietly (no reconnect from its callbacks).
-    private func dropConnection(phase newPhase: ConnectionPhase) {
-        generation += 1
+    private func connectionLost(gen: Int) {
+        // While connecting, runConnect's catch owns the error.
+        guard gen == generation, link.state != .dialing else { return }
+        lastFailure = (.dropped, nil, network)
+        send(.linkLost(gen))
+    }
+
+    /// Closes the connection, or the attempt at one, quietly (no callbacks from it).
+    private func closeLink() {
+        endAttempt(.abandoned)
         connectTask?.cancel(); connectTask = nil
-        reconnectTask?.cancel(); reconnectTask = nil
         teardownClient()
         alertsArmed = false
-        connectStep = -1
-        phase = newPhase
+    }
+
+    // MARK: Connection log
+
+    private func mark(_ step: ConnectionLog.Step, gen: Int, at date: Date = Date()) {
+        guard gen == generation, let a = attempt else { return }
+        connectionLog.mark(step, for: a.id, after: date.timeIntervalSince(a.start))
+    }
+
+    private func endAttempt(_ outcome: ConnectionLog.Outcome) {
+        guard let a = attempt else { return }
+        attempt = nil
+        connectionLog.end(outcome, for: a.id, after: Date().timeIntervalSince(a.start))
+        saveLog()
+    }
+
+    private func saveLog() {
+        if let d = try? JSONEncoder().encode(connectionLog) { defaults.set(d, forKey: "connectionLog") }
     }
 
     private func teardownClient() {
@@ -728,7 +845,7 @@ final class AppStore {
                     self.absorb(records: s.snapshot, alerts: true)
                     self.refreshDoc()
                 } catch {
-                    self.connectionLost(HerdrError(code: -1, kind: "lost", message: "Lost the event stream"), gen: gen)
+                    self.connectionLost(gen: gen)
                 }
             }
         }

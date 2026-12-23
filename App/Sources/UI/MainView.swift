@@ -376,7 +376,7 @@ struct ConnectionBanner: View {
     private func failed(_ msg: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "bolt.horizontal.circle").foregroundStyle(HC.blocked)
-            Text(msg).font(HF.ui(14, .medium)).foregroundStyle(HC.fg).lineLimit(2)
+            Text(msg).font(HF.ui(14, .medium)).foregroundStyle(HC.fg).lineLimit(5)
             Spacer()
             Button("Retry") { store.reconnect() }.buttonStyle(.glass).font(HF.ui(14, .semibold))
         }
