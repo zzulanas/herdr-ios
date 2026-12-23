@@ -192,6 +192,33 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
         /// Seconds from the start to the outcome.
         public var took: TimeInterval?
         public var retryIn: TimeInterval?
+        /// After no answer: what a second try through Network framework got.
+        public var check: Check?
+    }
+    /// What an `AnswerProbe` found. Numbers and kinds only.
+    public struct Check: Codable, Equatable, Sendable {
+        public enum End: Codable, Equatable, Sendable {
+            case answered, refused, noAnswer
+            /// The next attempt began, or the app was left.
+            case stopped
+            case failed(Problem)
+        }
+        /// An error by its number: its text could name an address.
+        public enum Problem: Codable, Equatable, Sendable { case posix(Int), dns(Int), other }
+        /// The kind of an interface, never its name. iOS calls a VPN's `other`.
+        public enum Interface: String, Codable, Sendable { case wifi, cellular, wired, loopback, other }
+        public var end: End
+        public var took: TimeInterval
+        /// The last reason Network framework gave for still waiting.
+        public var waiting: Problem?
+        /// What its path could use, the preferred one first.
+        public var interfaces: [Interface]
+        /// The address's number in the attempt.
+        public var route = 0
+
+        public init(end: End, took: TimeInterval, waiting: Problem? = nil, interfaces: [Interface] = []) {
+            self.end = end; self.took = took; self.waiting = waiting; self.interfaces = interfaces
+        }
     }
     /// One of several addresses in an attempt.
     public struct Route: Codable, Equatable, Sendable {
@@ -273,6 +300,15 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
         edit(id) { if $0.outcome == nil { $0.outcome = outcome; $0.took = after; $0.retryIn = retryIn } }
     }
 
+    /// Comes after the outcome. `route`: the address's number in the attempt.
+    public mutating func checked(_ check: Check, _ route: Int, for id: Int) {
+        edit(id) {
+            guard $0.check == nil, route == 0 || $0.routes?.indices.contains(route) == true else { return }
+            $0.check = check
+            $0.check?.route = route
+        }
+    }
+
     /// Addresses that mean the same machine everywhere, but showed another host key in its latest attempt.
     public func otherKeys(of machine: UUID) -> [String] {
         (entries.last { $0.machine == machine }?.routes ?? [])
@@ -329,6 +365,13 @@ extension ConnectionLog.Entry {
         case .abandoned: line += "\n  dropped after \(Self.seconds(took ?? 0))"
         case nil: line += "\n  in progress"
         }
+        if let check {
+            line += "\n  Network framework"
+            if let routes, routes.indices.contains(check.route) {
+                line += " at " + Self.place(routes[check.route].host, routes[check.route].port, masked: masked)
+            }
+            line += ": " + check.words(Self.seconds(check.took))
+        }
         return line
     }
 
@@ -349,6 +392,55 @@ extension ConnectionLog.Entry {
 
     private static func seconds(_ t: TimeInterval) -> String {
         String(format: t < 10 ? "%.2f s" : "%.0f s", locale: Locale(identifier: "en_US_POSIX"), t)
+    }
+}
+
+extension ConnectionLog.Check {
+    func words(_ took: String) -> String {
+        let result = switch end {
+        case .answered: "answered after \(took)"
+        case .refused: "TCP refused after \(took)"
+        case .noAnswer: "no answer in \(took)"
+        case .stopped: "no answer yet when stopped after \(took)"
+        case .failed(let p): "failed after \(took), \(p.words)"
+        }
+        let path = interfaces.isEmpty ? "no path" : "path: " + interfaces.map(\.words).joined(separator: ", ")
+        return result + " | " + path + (waiting.map { " | last waiting error: \($0.words)" } ?? "")
+    }
+}
+
+extension ConnectionLog.Check.Problem {
+    var words: String {
+        switch self {
+        case .posix(let n):
+            let name: String? = switch Int32(truncatingIfNeeded: n) {
+            case EPERM: "not permitted"
+            case ENETDOWN: "network down"
+            case ENETUNREACH: "network unreachable"
+            case ECONNABORTED: "connection aborted"
+            case ECONNRESET: "connection reset"
+            case ETIMEDOUT: "timed out"
+            case ECONNREFUSED: "refused"
+            case EHOSTDOWN: "host down"
+            case EHOSTUNREACH: "no route to host"
+            default: nil
+            }
+            return "error \(n)" + (name.map { " (\($0))" } ?? "")
+        case .dns(let n): return "DNS error \(n)"
+        case .other: return "another error"
+        }
+    }
+}
+
+extension ConnectionLog.Check.Interface {
+    var words: String {
+        switch self {
+        case .wifi: "Wi-Fi"
+        case .cellular: "cellular"
+        case .wired: "wired"
+        case .loopback: "loopback"
+        case .other: "other (VPN)"
+        }
     }
 }
 
