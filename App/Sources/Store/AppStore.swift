@@ -281,10 +281,10 @@ final class AppStore {
         }
     }
 
-    /// Live terminals in no tab and with no parent.
+    /// Live terminals in no tab and with no parent. Agents aren't among them: they're listed by status.
     func otherTerminals() -> [TerminalRecord] {
         let inTabs = Set(spaces.lazy.flatMap(\.tabs).flatMap(\.panes).compactMap(\.terminal))
-        return terminals.values.filter { $0.isLive && $0.parent == nil && !inTabs.contains($0.address) }
+        return terminals.values.filter { $0.isLive && $0.statusWord == nil && $0.parent == nil && !inTabs.contains($0.address) }
             .sorted { Self.addressOrder($0.address, $1.address) }
     }
 
