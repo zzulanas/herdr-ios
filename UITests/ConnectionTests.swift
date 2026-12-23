@@ -17,14 +17,16 @@ final class ConnectionTests: XCTestCase {
     /// `known`: the machine has connected before. `ssh`: the real transport. `other`: the port of a
     /// second address on 127.0.0.1. `pin`: its host key; plain TCP always shows "plain-tcp".
     private func launch(host: String = "127.0.0.1", port: Int, known: Bool = true, ssh: Bool = false,
-                        other: Int? = nil, pin: String? = nil) -> XCUIApplication {
+                        other: Int? = nil, pin: String? = nil, id: String = ConnectionTests.id,
+                        oldPin: String? = nil) -> XCUIApplication {
         let more = other.map { #","addresses":[{"host":"\#(host)","port":\#(port)},{"host":"127.0.0.1","port":\#($0)}]"# } ?? ""
-        let json = #"[{"id":"\#(Self.id)","label":"my-box","host":"\#(host)","port":\#(port),"user":"dev","usePassword":false\#(more)}]"#
+        let json = #"[{"id":"\#(id)","label":"my-box","host":"\#(host)","port":\#(port),"user":"dev","usePassword":false\#(more)}]"#
         let app = XCUIApplication()
         app.launchArguments += ["-machines", "<" + json.utf8.map { String(format: "%02x", $0) }.joined() + ">",
                                 "-connectionLog", "<7b7d>",      // start with an empty log
-                                "-agentViewMode", "chat", "-reached." + Self.id, known ? "\(host):\(port)" : "never"] + themeArgs
-        if let pin { app.launchArguments += ["-hostkey.machine." + Self.id, pin] }
+                                "-agentViewMode", "chat", "-reached." + id, known ? "\(host):\(port)" : "never"] + themeArgs
+        if let oldPin { app.launchArguments += ["-hostkey.\(host):\(port)", oldPin] }
+        if let pin { app.launchArguments += ["-hostkey.machine." + id, pin] }
         if !ssh { app.launchEnvironment["HERDR_DEBUG_PLAIN_TCP"] = "1" }
         app.launch()
         return app
@@ -166,6 +168,33 @@ final class ConnectionTests: XCTestCase {
         XCTAssertFalse(home(app).exists)
         XCTAssertTrue(a.connections > 0 && b.connections > 0, "an address was left out")
         XCTAssertTrue(a.silent && b.silent, "it spoke to a box with the wrong key")
+    }
+
+    /// After a reinstall Edit machine has the way out. The pin comes from an older version's entry,
+    /// for a machine of its own: one given as a launch argument couldn't be forgotten.
+    func testForgettingAHostKeyInEditMachine() throws {
+        let core = try FakeCore()
+        try core.open()
+        defer { core.shut() }
+        let app = launch(port: core.port, id: UUID().uuidString, oldPin: "another-key")
+        XCTAssertTrue(app.buttons["Edit machine"].waitForExistence(timeout: 15), "it took a changed key")
+        XCTAssertTrue(core.silent)
+        app.buttons["Edit machine"].tap()
+        let forget = app.buttons["form-forget-host-key"]
+        XCTAssertTrue(forget.waitForExistence(timeout: 5), "no way out")
+        for _ in 0..<3 where !forget.isHittable { app.swipeUp() }
+        shot(app, "form-host-key")
+        forget.tap()
+        XCTAssertTrue(text(app, containing: "someone may be intercepting").waitForExistence(timeout: 5), "no warning")
+        XCTAssertTrue(core.silent)
+        app.buttons["Forget"].firstMatch.tap()
+        XCTAssertTrue(text(app, containing: "Host key forgotten").waitForExistence(timeout: 5))
+        app.swipeUp()
+        app.buttons["Save and connect"].tap()
+        XCTAssertTrue(home(app).waitForExistence(timeout: 15), "it didn't connect")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'my-box, '")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["Connection log"].waitForExistence(timeout: 15), "no Settings")
+        XCTAssertFalse(app.buttons["Forget host key"].exists, "offered while the machine shows this very key")
     }
 
     // MARK: Away and back

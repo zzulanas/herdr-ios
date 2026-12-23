@@ -48,6 +48,8 @@ struct MachineForm: View {
     @State private var badPort = false
     @State private var badOther = false
     @State private var copied: String?
+    @State private var confirmForget = false
+    @State private var forgotten = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -80,6 +82,7 @@ struct MachineForm: View {
             .herdrCard()
 
             if !machine.usePassword { keySection }
+            hostKeySection
 
             Text("If the machine has another address, for example one at home and one over Tailscale, Herdr uses whichever answers.")
                 .font(HF.ui(12.5)).foregroundStyle(HC.dim)
@@ -153,6 +156,33 @@ struct MachineForm: View {
         }
         .padding(14)
         .herdrCard()
+    }
+
+    /// The way out after a reinstall, also when Herdr goes on trying because another machine
+    /// answered at a home address. Not while connected: the machine is showing this very key.
+    @ViewBuilder private var hostKeySection: some View {
+        if forgotten {
+            Text("Host key forgotten. The next key it presents will be pinned.")
+                .font(HF.ui(13)).foregroundStyle(HC.muted)
+                .padding(.top, 18).padding(.horizontal, 6)
+        } else if store.phase != .connected || machine.id != store.activeMachine?.id, let pinned = store.hostKeyFingerprint(machine) {
+            SectionLabel(title: "Host key")
+            VStack(alignment: .leading, spacing: 12) {
+                Text(pinned).font(HF.mono(11.5)).foregroundStyle(HC.fg).textSelection(.enabled)
+                Button(role: .destructive) { confirmForget = true } label: { Label("Forget host key", systemImage: "key.slash") }
+                    .buttonStyle(.glass)
+                    .font(HF.ui(14, .medium))
+                    .accessibilityIdentifier("form-forget-host-key")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .herdrCard()
+            .confirmationDialog("Forget \(original?.label ?? machine.label)'s host key?", isPresented: $confirmForget, titleVisibility: .visible) {
+                Button("Forget", role: .destructive) { store.forgetHostKey(machine); forgotten = true }
+            } message: {
+                Text("Only do this if \(original?.label ?? machine.label) was reinstalled; the next key it presents will be trusted. Otherwise someone may be intercepting the connection.")
+            }
+        }
     }
 
     private func installLine(_ key: String) -> String {

@@ -169,6 +169,10 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
 /// A loop that is gone never answers, so whatever still waits for it would hang (and NIO
 /// traps on it in Debug builds). Hence the count of users. The exception is a login that
 /// is under way: ending it is the point, and by then NIO fails it properly.
+///
+/// Known limit: closed before its host key has arrived, a connection stays open until Citadel's
+/// connect gives up, 10 s at most. Until the key arrives nothing tells us that NIO is done looking
+/// up the name. Such a box has been sent no login, and gets none.
 final class AttemptLoop: @unchecked Sendable {
     let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
     private let lock = NSLock()

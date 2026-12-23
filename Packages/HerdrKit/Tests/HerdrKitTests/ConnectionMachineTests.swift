@@ -79,6 +79,31 @@ private struct Rig {
         #expect(r.last == .otherAddress, "a connection in between gives it another go")
     }
 
+    /// Another machine at the home address, the real one silent: tries go on, for the usual 3 minutes.
+    @Test func aStrangerAtAHomeAddressDoesntStopTheRetriesNorExtendThem() {
+        let silent = AddressFailure(.init(host: "100.64.0.10"), .noAnswer)
+        for host in ["192.168.1.9", "my-box.local"] {
+            let why = AddressFailure.telling([AddressFailure(.init(host: host), .hostKeyChanged, wrongKey: "x"), silent])
+            var r = Rig.dialing()
+            r.send(.dialFailed(r.m.generation, retryable: why.failure.retryable))
+            #expect(r.m.retrying, "\(host)")
+            r.run(170, failing: true)
+            #expect(r.m.retrying)
+            r.run(30, failing: true)
+            #expect(r.m.state == .paused(.gaveUp))
+            let dials = r.dials.count
+            r.run(600, failing: true)
+            #expect(r.dials.count == dials)
+        }
+        // The same at an address that means one machine everywhere is the full stop.
+        for host in ["box.tail1234.ts.net", "192.0.2.10", "box.example.com"] {
+            let why = AddressFailure.telling([AddressFailure(.init(host: host), .hostKeyChanged, wrongKey: "x"), silent])
+            var r = Rig.dialing()
+            r.send(.dialFailed(r.m.generation, retryable: why.failure.retryable))
+            #expect(r.m.state == .needsUser, "\(host)")
+        }
+    }
+
     @Test func otherAddressesDontHelpEverywhere() {
         var refused = Rig.dialing()
         refused.send(.dialFailed(refused.m.generation, retryable: false, elsewhere: true))
