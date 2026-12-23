@@ -165,6 +165,14 @@ extension View {
     }
 }
 
+/// Like `.plain`, but a disabled label keeps its colours: `.plain` draws it at about half, which can't
+/// be read. For buttons that say something while disabled ("Saving…"), or that show it their own way.
+struct UnfadedButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
 /// Colours the label itself: set around the button, the system style may put its white over it.
 private struct ProminentButton: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {

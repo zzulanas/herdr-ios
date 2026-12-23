@@ -246,8 +246,11 @@ struct ReviewNote: View {
                 Text(text).font(HF.ui(14, .medium)).foregroundStyle(HC.fg)
                 if let detail { Text(detail).font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.muted) }
                 if let retry {
-                    Button("Try again", action: retry).font(HF.ui(14, .semibold)).foregroundStyle(HC.accent)
-                        .frame(minHeight: 44).contentShape(.rect).buttonStyle(.plain)
+                    Button(action: retry) {
+                        Text("Try again").font(HF.ui(14, .semibold)).foregroundStyle(HC.accent)
+                            .frame(minHeight: 44).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)

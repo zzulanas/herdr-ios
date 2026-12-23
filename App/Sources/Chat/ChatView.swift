@@ -694,7 +694,7 @@ private struct BlockedCard: View {
             .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44)
             .contentShape(.rect(cornerRadius: 12))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(UnfadedButton())       // the chosen one stays readable while it's sent
         .background(HC.raised, in: .rect(cornerRadius: 12))
         .opacity(card.canAnswer || card.pendingKey == o.key ? 1 : 0.5)
         .disabled(!card.canAnswer)
@@ -783,6 +783,7 @@ private struct ChatComposer: View {
 
     var body: some View {
         let draft = store.draft(for: address), sending = store.isSendingDraft(for: address)
+        let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(spacing: 6) {
             if waiting {
                 Text("Answer the question before sending a message.")
@@ -814,15 +815,15 @@ private struct ChatComposer: View {
                         Button(action: send) {
                             Group {
                                 if sending { ProgressView().tint(HC.accentFg) }
-                                else { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)) }
+                                else { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).opacity(empty ? 0.55 : 1) }
                             }
                             .frame(width: 46, height: 46)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(UnfadedButton())       // the spinner stays visible
                         .foregroundStyle(HC.accentFg)
                         .contentShape(.circle)
                         .glassEffect(.regular.tint(HC.accent.opacity(waiting ? 0.25 : 1)).interactive(), in: .circle)
-                        .disabled(waiting || sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(waiting || sending || empty)
                         .opacity(waiting ? 0.4 : 1)
                         .accessibilityLabel("Send")
                     }

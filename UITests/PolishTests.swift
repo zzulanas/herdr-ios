@@ -49,6 +49,9 @@ final class PolishTests: XCTestCase {
         for name in ["Approve", "Comment", "review-terminal"] { assertTouchable(app.buttons[name], name) }
         answerAfterSomeoneElse()
         for name in ["Copy your comment", "Show the whole comment", "review-terminal"] { assertTouchable(app.buttons[name].firstMatch, name) }
+        // Its edge reacts too, not only the word.
+        app.buttons["Copy your comment"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+        XCTAssertTrue(app.buttons["Copied your comment"].waitForExistence(timeout: 5), "only the word reacts")
         launch(open: "review:change", ["HERDR_DEMO_REVIEWS": "unloaded"])
         assertTouchable(app.buttons["Connect"], "'Connect'")
     }

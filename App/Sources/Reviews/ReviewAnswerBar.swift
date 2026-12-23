@@ -78,7 +78,7 @@ struct ReviewAnswerBar: View {
                 .frame(maxWidth: .infinity, minHeight: 50)
                 .contentShape(.capsule)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(UnfadedButton())
             .glassEffect(.regular.tint(fill(canAnswer)).interactive(), in: .capsule)
             .disabled(!canAnswer)
             .accessibilityHint("Saves your approval and tells the agent. It does nothing else.")
@@ -143,7 +143,7 @@ struct ReviewAnswerBar: View {
                 }
                 .foregroundStyle(ink(ready)).frame(width: 44, height: 44)
             }
-            .buttonStyle(.plain).contentShape(.circle)
+            .buttonStyle(UnfadedButton()).contentShape(.circle)
             .glassEffect(.regular.tint(fill(ready)).interactive(), in: .circle)
             .disabled(!ready)
             .accessibilityLabel("Send comment")
@@ -246,7 +246,7 @@ struct ReviewAnswerBar: View {
                             Text(again.title).font(HF.ui(16, .semibold)).foregroundStyle(ink(online)).lineLimit(1).minimumScaleFactor(0.7)
                                 .frame(maxWidth: .infinity, minHeight: 46).contentShape(.capsule)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(UnfadedButton())
                         .background(fill(online), in: .capsule)
                         .disabled(!online)
                     }
@@ -283,10 +283,12 @@ struct ReviewAnswerBar: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         label("Your comment, not saved:")
                         Spacer(minLength: 0)
-                        Button(copied ? "Copied" : "Copy") { UIPasteboard.general.string = dropped; copied = true }
-                            .font(HF.ui(13.5, .semibold, relativeTo: .footnote)).foregroundStyle(HC.accent)
-                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(.rect).buttonStyle(.plain)
-                            .accessibilityLabel(copied ? "Copied your comment" : "Copy your comment")
+                        Button { UIPasteboard.general.string = dropped; copied = true } label: {
+                            Text(copied ? "Copied" : "Copy").font(HF.ui(13.5, .semibold, relativeTo: .footnote)).foregroundStyle(HC.accent)
+                                .frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(copied ? "Copied your comment" : "Copy your comment")
                     }
                     comment(dropped, "Not saved", alone: s.quote == nil)
                 }

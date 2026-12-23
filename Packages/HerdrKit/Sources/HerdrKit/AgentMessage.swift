@@ -65,20 +65,28 @@ public enum PromptPart: Equatable, Sendable {
         // Reminders before everything else come from Claude Code: no agent's text has begun yet.
         while s.hasPrefix(reminder.open), let end = s.range(of: reminder.close) { s = trimmed(s[end.upperBound...]) }
         if let m = message(s, cut: cut) { return [.agent(m)] }
-        let loose = looseMessage(in: s)
+        var loose = looseMessage(in: s)
         var from = s.startIndex
         while let open = s.range(of: "<pasted_content", range: from..<s.endIndex) {
             if let loose, loose < open.lowerBound { break }
             guard let end = s[open.upperBound...].firstIndex(of: ">") else { break }
             let inside = s[s.index(after: end)...]
-            guard message(trimmed(inside), cut: cut) != nil else { from = inside.startIndex; continue }
+            guard message(trimmed(inside), cut: cut) != nil else {
+                from = inside.startIndex
+                // Something else was pasted, such as a log: what looks like a message in it is part of it.
+                if !cut, let id = pasteID(s[open.upperBound..<end]), let close = inside.range(of: "</pasted_content id=\"\(id)\">") {
+                    from = close.upperBound
+                    loose = looseMessage(in: s[from...])
+                }
+                continue
+            }
 
             var theirs = inside, after: Substring = ""
             if !cut, let id = pasteID(s[open.upperBound..<end]),
                let last = inside.range(of: "</pasted_content", options: .backwards) {
                 let tag = "</pasted_content id=\"\(id)\">"
                 let rest = inside[last.lowerBound...]
-                if rest.hasPrefix(tag), !rest.contains("<pasted_content") {
+                if rest.hasPrefix(tag), !rest.contains("<pasted_content"), !hasLooseMessage(inside[..<last.lowerBound], after: tag, id: id) {
                     theirs = inside[..<last.lowerBound]
                     after = rest.dropFirst(tag.count)
                 }
@@ -116,6 +124,13 @@ public enum PromptPart: Equatable, Sendable {
             from = tag.upperBound
         }
         return nil
+    }
+
+    /// Whether a message that isn't pasted follows a pasted one in `s`: the last closing tag may be its own then.
+    private static func hasLooseMessage(_ s: Substring, after close: String, id: Substring) -> Bool {
+        guard let first = s.range(of: close) else { return false }
+        let pasted = s[first.upperBound...].replacingOccurrences(of: "<pasted_content id=\"\(id)\">\n<hc ", with: "")
+        return looseMessage(in: Substring(pasted)) != nil
     }
 
     private static let reminder = (open: "<system-reminder>", close: "</system-reminder>")
