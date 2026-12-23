@@ -27,6 +27,9 @@ public enum AddressKind: String, Codable, Sendable {
         else if h.hasSuffix(".local") { self = .local }
         else { self = .name }
     }
+
+    /// Means another machine on another network.
+    public var homeOnly: Bool { self == .private || self == .local }
 }
 
 /// Why a connection attempt ended. A closed list on purpose: the log keeps
@@ -43,6 +46,8 @@ public enum ConnectFailure: String, Codable, Error, Sendable, CaseIterable {
     /// ...again and again, so Herdr stopped.
     case hungUpAtLogin
     case loginRefused, hostKeyChanged, noKey
+    /// A first host key, which someone has to trust before the password is sent.
+    case hostKeyUnknown
     case coreMissing, coreOutdated
     /// SSH is up; herdr-core didn't reply.
     case coreSilent
@@ -53,7 +58,7 @@ public enum ConnectFailure: String, Codable, Error, Sendable, CaseIterable {
     /// Trying again by itself could work.
     public var retryable: Bool {
         switch self {
-        case .badPort, .hungUpAtLogin, .loginRefused, .hostKeyChanged, .noKey, .coreMissing, .coreOutdated: false
+        case .badPort, .hungUpAtLogin, .loginRefused, .hostKeyChanged, .hostKeyUnknown, .noKey, .coreMissing, .coreOutdated: false
         default: true
         }
     }
@@ -64,6 +69,8 @@ public enum ConnectFailure: String, Codable, Error, Sendable, CaseIterable {
     /// From what `HerdrClient.connect` and its calls throw.
     public init(_ error: Error) {
         if let f = error as? ConnectFailure { self = f; return }
+        if error is WrongHostKey { self = .hostKeyChanged; return }
+        if error is UntrustedHostKey { self = .hostKeyUnknown; return }
         switch (error as? HerdrError)?.kind {
         case "auth": self = .loginRefused
         case "not_installed": self = .coreMissing
@@ -88,14 +95,34 @@ public struct FailureMessage: Sendable {
     public var retrying: Bool
     /// The failure's own explanation, for the ones that carry detail (a changed host key, a core version).
     public var detail: String?
+    public var otherKeys: OtherKeys
 
     public init(failure: ConnectFailure, name: String, host: String, port: Int, user: String,
-                network: NetworkState? = nil, retrying: Bool = false, detail: String? = nil) {
+                network: NetworkState? = nil, retrying: Bool = false, detail: String? = nil, otherKeys: OtherKeys = OtherKeys()) {
         self.failure = failure; self.name = name; self.host = host; self.port = port; self.user = user
-        self.network = network; self.retrying = retrying; self.detail = detail
+        self.network = network; self.retrying = retrying; self.detail = detail; self.otherKeys = otherKeys
     }
 
     public var text: String {
+        var s = reason
+        if !otherKeys.home.isEmpty {
+            s += " Another machine answered at \(otherKeys.home.joined(separator: " and "))" + (otherKeys.machineSeen ? "." : ", or \(name) was reinstalled.")
+        }
+        if !otherKeys.elsewhere.isEmpty {
+            s += " The host key at \(otherKeys.elsewhere.joined(separator: " and ")) isn't \(name)'s: someone may be intercepting connections there."
+        }
+        return s
+    }
+
+    /// For `detail`, with the fingerprints.
+    public static func changedKey(name: String, host: String, was: String, now: String) -> String {
+        let forget = "If \(name) was reinstalled, tap Forget host key"
+        return AddressKind(host).homeOnly
+            ? "Another machine answered at \(host): its host key isn't \(name)'s (expected \(was), got \(now)). \(forget)."
+            : "\(host)'s host key changed (was \(was), now \(now)). \(forget); otherwise someone may be intercepting the connection."
+    }
+
+    private var reason: String {
         if failure.silent, let s = networkText { return s }
         switch failure {
         case .badPort: return "Port \(port) isn't a valid port. Use a number from 1 to 65535."
@@ -112,6 +139,8 @@ public struct FailureMessage: Sendable {
         case .coreMissing: return "herdr-core isn't installed on \(name). Install it in ~/.local/bin."
         case .coreSilent: return "SSH works, but herdr-core on \(name) didn't reply."
         case .dropped: return "The connection to \(name) dropped."
+        case .hostKeyUnknown:
+            return "Herdr hasn't connected to \(name) before, so it hasn't sent your password. Check that the fingerprint is the one \(name) shows, then tap Trust."
         case .hostKeyChanged, .coreOutdated, .noKey: return detail ?? "Couldn't connect to \(name)."
         case .noRoute, .other: return "Couldn't reach \(name)."
         }
@@ -154,6 +183,8 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
         public var machine: UUID?
         public var host: String
         public var port: Int
+        /// Every address of the attempt, if there are several, in the order they are tried.
+        public var routes: [Route]?
         /// nil: iOS hadn't said yet.
         public var network: Network?
         public var steps: [Mark] = []
@@ -161,6 +192,20 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
         /// Seconds from the start to the outcome.
         public var took: TimeInterval?
         public var retryIn: TimeInterval?
+    }
+    /// One of several addresses in an attempt.
+    public struct Route: Codable, Equatable, Sendable {
+        public enum End: Codable, Equatable, Sendable {
+            /// It showed the machine's key, so the attempt went on there.
+            case won
+            case failed(ConnectFailure)
+        }
+        public var host: String
+        public var port: Int
+        /// Seconds from the attempt's start; nil: not dialled.
+        public var from: TimeInterval?
+        public var end: End?
+        public var at: TimeInterval?
     }
     public struct Network: Codable, Equatable, Sendable {
         public var satisfied, wifi, cellular, expensive, tunnel: Bool
@@ -185,9 +230,16 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
     /// Starts an entry and returns its number.
     public mutating func begin(_ trigger: ConnectionMachine.Trigger, host: String, port: Int, network: NetworkState?,
                                machine: UUID? = nil, at date: Date = Date()) -> Int {
+        begin(trigger, [MachineAddress(host: host, port: port)], network: network, machine: machine, at: date)
+    }
+
+    /// `addresses` in the order they'll be tried; not empty.
+    public mutating func begin(_ trigger: ConnectionMachine.Trigger, _ addresses: [MachineAddress], network: NetworkState?,
+                               machine: UUID? = nil, at date: Date = Date()) -> Int {
         // "user@host" typed as the host: the user name stays out.
-        let host = host.split(separator: "@").last.map(String.init) ?? host
-        entries.append(Entry(id: next, date: date, trigger: trigger, machine: machine, host: host, port: port, network: network.map(Network.init)))
+        let routes = addresses.map { Route(host: $0.host.split(separator: "@").last.map(String.init) ?? $0.host, port: $0.port) }
+        entries.append(Entry(id: next, date: date, trigger: trigger, machine: machine, host: routes[0].host, port: routes[0].port,
+                             routes: routes.count > 1 ? routes : nil, network: network.map(Network.init)))
         if entries.count > Self.limit { entries.removeFirst(entries.count - Self.limit) }
         next += 1
         return next - 1
@@ -202,9 +254,29 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
         edit(id) { if $0.outcome == nil { $0.steps.append(Mark(step: step, at: after)) } }
     }
 
+    /// The attempt dials its address number `route`.
+    public mutating func dialled(_ route: Int, for id: Int, after: TimeInterval) {
+        edit(id) { if $0.outcome == nil, $0.routes?.indices.contains(route) == true { $0.routes?[route].from = after } }
+    }
+
+    public mutating func ended(_ route: Int, _ end: Route.End, for id: Int, after: TimeInterval) {
+        edit(id) {
+            // A first key that turned out no good is a failure after all.
+            guard let r = $0.routes, r.indices.contains(route), r[route].end == nil || r[route].end == .won else { return }
+            $0.routes?[route].end = end
+            $0.routes?[route].at = after
+        }
+    }
+
     /// The first outcome stands.
     public mutating func end(_ outcome: Outcome, for id: Int, after: TimeInterval, retryIn: TimeInterval? = nil) {
         edit(id) { if $0.outcome == nil { $0.outcome = outcome; $0.took = after; $0.retryIn = retryIn } }
+    }
+
+    /// Addresses that mean the same machine everywhere, but showed another host key in its latest attempt.
+    public func otherKeys(of machine: UUID) -> [String] {
+        (entries.last { $0.machine == machine }?.routes ?? [])
+            .filter { $0.end == .failed(.hostKeyChanged) && !AddressKind($0.host).homeOnly }.map(\.host)
     }
 
     /// A removed machine's addresses go with it.
@@ -242,9 +314,13 @@ extension ConnectionLog.Entry {
             let kind = !n.satisfied ? "no network" : n.wifi && n.cellular ? "Wi-Fi + cellular" : n.wifi ? "Wi-Fi" : n.cellular ? "cellular" : "other network"
             line += " | \(kind) | tunnel: \(n.tunnel ? "yes" : "no")" + (n.expensive ? " | expensive" : "")
         }
-        line += "\n  \(masked ? ConnectionLog.mask(host) + (port == 22 ? ":22" : ", other port") : "\(host):\(port)")"
-        if !masked { line += " (\(AddressKind(host).rawValue))" }
-        for s in steps { line += ", \(s.step.rawValue) \(Self.seconds(s.at))" }
+        let marks = steps.map { "\($0.step.rawValue) \(Self.seconds($0.at))" }
+        if let routes {
+            for r in routes { line += "\n  " + Self.place(r.host, r.port, masked: masked) + ": " + Self.fate(of: r, decided: outcome != nil || routes.contains { $0.end == .won }) }
+            if !marks.isEmpty { line += "\n  " + marks.joined(separator: ", ") }
+        } else {
+            line += "\n  " + ([Self.place(host, port, masked: masked)] + marks).joined(separator: ", ")
+        }
         switch outcome {
         case .connected: line += "\n  connected in \(Self.seconds(took ?? 0))"
         case .failed(let why):
@@ -254,6 +330,21 @@ extension ConnectionLog.Entry {
         case nil: line += "\n  in progress"
         }
         return line
+    }
+
+    private static func place(_ host: String, _ port: Int, masked: Bool) -> String {
+        masked ? ConnectionLog.mask(host) + (port == 22 ? ":22" : ", other port") : "\(host):\(port) (\(AddressKind(host).rawValue))"
+    }
+
+    /// `decided`: another address won, or the attempt is over.
+    private static func fate(of r: ConnectionLog.Route, decided: Bool) -> String {
+        guard let from = r.from else { return decided ? "not tried" : "not tried yet" }
+        let begun = "from \(seconds(from))"
+        switch r.end {
+        case .won: return "\(begun), answered first at \(seconds(r.at ?? 0))"
+        case .failed(let why): return "\(begun), \(why.words) at \(seconds(r.at ?? 0))"
+        case nil: return begun + (decided ? ", closed" : "")
+        }
     }
 
     private static func seconds(_ t: TimeInterval) -> String {
@@ -267,6 +358,7 @@ extension ConnectionMachine.Trigger {
         case .coldLaunch: "app opened"
         case .user: "asked to connect"
         case .retry: "automatic retry"
+        case .otherAddress: "trying another address"
         case .offlineCheck: "check while offline"
         case .networkChange: "network changed"
         case .tunnelAppeared: "tunnel appeared"
@@ -290,6 +382,7 @@ extension ConnectFailure {
         case .droppedAtLogin, .hungUpAtLogin: "hung up during login"
         case .loginRefused: "login refused"
         case .hostKeyChanged: "host key changed"
+        case .hostKeyUnknown: "new host key, not trusted yet"
         case .noKey: "app key unavailable"
         case .coreMissing: "herdr-core not installed"
         case .coreOutdated: "herdr-core version mismatch"

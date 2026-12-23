@@ -36,6 +36,7 @@ import Testing
         #expect(say(.droppedAtLogin) == "my-box hung up during the login. It may be refusing the key or password for dev.")
         #expect(say(.hungUpAtLogin) == "my-box keeps hanging up during the login, so Herdr stopped trying. It may be refusing the key or password for dev. Check them, then tap Retry.")
         #expect(say(.other) == "Couldn't reach my-box.")
+        #expect(say(.hostKeyUnknown).contains("hasn't sent your password"))
     }
 
     /// Something answered, so neither the network nor Tailscale is to blame.
@@ -90,6 +91,50 @@ import Testing
         let copy = log.text(header: "", masked: true), full = log.text(header: "", masked: false)
         for h in hosts { #expect(!copy.contains(h), "\(h)"); #expect(full.contains(h)) }
         for part in ["tail1234", "my-box", "example", "113", "db8"] { #expect(!copy.contains(part), "\(part)") }
+    }
+
+    @Test func theLogShowsWhichAddressWon() throws {
+        var log = ConnectionLog()
+        let all = [MachineAddress(host: "192.168.1.9"), .init(host: "my-box.local", port: 2222), .init(host: "100.64.0.10"), .init(host: "box.example.com")]
+        let id = log.begin(.coldLaunch, all, network: nil)
+        #expect(log.text(header: "", masked: false).contains("192.168.1.9:22 (private): not tried yet"))
+        log.dialled(0, for: id, after: 0)
+        log.ended(0, .failed(.hostKeyChanged), for: id, after: 0.1)
+        log.dialled(1, for: id, after: 0.1); log.dialled(2, for: id, after: 0.1)
+        log.ended(2, .won, for: id, after: 0.4)
+        log.mark(.key, for: id, after: 0.4); log.end(.connected, for: id, after: 1.7)
+        let full = log.text(header: "", masked: false), copy = log.text(header: "", masked: true)
+        #expect(full.hasSuffix("""
+          192.168.1.9:22 (private): from 0.00 s, host key changed at 0.10 s
+          my-box.local:2222 (local): from 0.10 s, closed
+          100.64.0.10:22 (tailnet): from 0.10 s, answered first at 0.40 s
+          box.example.com:22 (name): not tried
+          key 0.40 s
+          connected in 1.70 s
+        """))
+        #expect(copy.contains("private address:22: from") && copy.contains("*.local, other port: from") && copy.contains("100.x.x.x:22: from"))
+        for part in ["192.168", "my-box", "2222", "100.64", "example"] { #expect(!copy.contains(part), "\(part)") }
+        #expect(try JSONDecoder().decode(ConnectionLog.self, from: JSONEncoder().encode(log)) == log)
+    }
+
+    /// For Settings: the address that won doesn't hide what another one showed.
+    @Test func anotherKeyBehindAWorkingAddress() {
+        var log = ConnectionLog()
+        let box = UUID(), all = [MachineAddress(host: "192.168.1.9"), .init(host: "box.example.com"), .init(host: "my-box.local")]
+        let id = log.begin(.user, all, network: nil, machine: box)
+        log.ended(1, .failed(.hostKeyChanged), for: id, after: 0.3); log.ended(2, .failed(.hostKeyChanged), for: id, after: 0.3)
+        log.ended(0, .won, for: id, after: 0.4)
+        _ = log.begin(.user, all, network: nil, machine: UUID())
+        #expect(log.otherKeys(of: box) == ["box.example.com"], "another machine at a home address is no news")
+        _ = log.begin(.retry, all, network: nil, machine: box)
+        #expect(log.otherKeys(of: box) == [])
+    }
+
+    /// The log an older version left behind.
+    @Test func readsAnOlderLog() throws {
+        let json = #"{"next":2,"entries":[{"id":1,"date":0,"trigger":"coldLaunch","host":"100.64.0.10","port":22,"steps":[{"step":"key","at":0.5}],"outcome":{"connected":{}},"took":1}]}"#
+        let log = try JSONDecoder().decode(ConnectionLog.self, from: Data(json.utf8))
+        #expect(log.text(header: "", masked: false).contains("100.64.0.10:22 (tailnet), key 0.50 s\n  connected in 1.00 s"))
     }
 
     @Test func copyHidesAnUnusualPort() {

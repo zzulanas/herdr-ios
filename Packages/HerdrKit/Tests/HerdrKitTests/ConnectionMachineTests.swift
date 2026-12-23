@@ -64,6 +64,62 @@ private struct Rig {
 }
 
 @Suite struct ConnectionMachineTests {
+    // MARK: Several addresses
+
+    /// The address that won died before herdr-core said hello: the others get their chance at once, but only once.
+    @Test func aWinnerThatDiesMakesRoomForTheOthers() {
+        var r = Rig.dialing()
+        r.send(.dialFailed(r.m.generation, retryable: true, elsewhere: true))
+        #expect(r.dials.count == 2 && r.last == .otherAddress && r.m.state == .dialing)
+        r.send(.dialFailed(r.m.generation, retryable: true, elsewhere: true))
+        #expect(r.dials.count == 2 && r.m.state == .waiting(until: 101), "a box that drops everyone isn't hammered")
+        r.run(1); r.succeed(); r.run(60)
+        r.send(.linkLost(r.m.generation))
+        r.send(.dialFailed(r.m.generation, retryable: true, elsewhere: true))
+        #expect(r.last == .otherAddress, "a connection in between gives it another go")
+    }
+
+    /// Another machine at the home address, the real one silent: tries go on, for the usual 3 minutes.
+    @Test func aStrangerAtAHomeAddressDoesntStopTheRetriesNorExtendThem() {
+        let silent = AddressFailure(.init(host: "100.64.0.10"), .noAnswer)
+        for host in ["192.168.1.9", "my-box.local"] {
+            let why = AddressFailure.telling([AddressFailure(.init(host: host), .hostKeyChanged, wrongKey: "x"), silent])
+            var r = Rig.dialing()
+            r.send(.dialFailed(r.m.generation, retryable: why.failure.retryable))
+            #expect(r.m.retrying, "\(host)")
+            r.run(170, failing: true)
+            #expect(r.m.retrying)
+            r.run(30, failing: true)
+            #expect(r.m.state == .paused(.gaveUp))
+            let dials = r.dials.count
+            r.run(600, failing: true)
+            #expect(r.dials.count == dials)
+        }
+        // The same at an address that means one machine everywhere is the full stop.
+        for host in ["box.tail1234.ts.net", "192.0.2.10", "box.example.com"] {
+            let why = AddressFailure.telling([AddressFailure(.init(host: host), .hostKeyChanged, wrongKey: "x"), silent])
+            var r = Rig.dialing()
+            r.send(.dialFailed(r.m.generation, retryable: why.failure.retryable))
+            #expect(r.m.state == .needsUser, "\(host)")
+        }
+    }
+
+    @Test func otherAddressesDontHelpEverywhere() {
+        var refused = Rig.dialing()
+        refused.send(.dialFailed(refused.m.generation, retryable: false, elsewhere: true))
+        #expect(refused.m.state == .needsUser && refused.dials.count == 1)
+        var new = Rig.dialing(Rig.new)
+        new.send(.dialFailed(new.m.generation, retryable: true, elsewhere: true))
+        #expect(new.m.state == .paused(.neverConnected) && new.dials.count == 1)
+        var offline = Rig.dialing(on: Rig.none)
+        offline.send(.dialFailed(offline.m.generation, retryable: true, elsewhere: true))
+        #expect(offline.m.state == .offline)
+        // Hanging up at the login counts at every address: it's the same box.
+        var drops = Rig.dialing()
+        for _ in 0..<3 { drops.send(.dialFailed(drops.m.generation, retryable: true, atLogin: true, elsewhere: true)); drops.run(3) }
+        #expect(drops.m.state == .needsUser)
+    }
+
     // MARK: Cold launch, backoff, giving up
 
     @Test func coldLaunchDialsAndRetriesAKnownMachine() {
@@ -147,7 +203,7 @@ private struct Rig {
         r.send(.retry(Rig.tailnet))
         #expect(r.dials.count == 2)
         let kinds = ConnectFailure.allCases.filter { !$0.retryable }
-        #expect(Set(kinds) == [.badPort, .hungUpAtLogin, .loginRefused, .hostKeyChanged, .noKey, .coreMissing, .coreOutdated])
+        #expect(Set(kinds) == [.badPort, .hungUpAtLogin, .loginRefused, .hostKeyChanged, .hostKeyUnknown, .noKey, .coreMissing, .coreOutdated])
     }
 
     /// Servers with a low MaxAuthTries hang up on a bad password instead of refusing it.

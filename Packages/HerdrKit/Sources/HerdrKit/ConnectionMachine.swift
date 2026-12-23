@@ -52,7 +52,7 @@ public struct ConnectionMachine: Sendable {
 
     /// Why a dial happened (shown in the connection log).
     public enum Trigger: String, Codable, Sendable {
-        case coldLaunch, user, retry, offlineCheck, networkChange, tunnelAppeared, returnedToApp, linkLost, probeFailed
+        case coldLaunch, user, retry, otherAddress, offlineCheck, networkChange, tunnelAppeared, returnedToApp, linkLost, probeFailed
     }
 
     public struct Target: Equatable, Sendable {
@@ -60,7 +60,7 @@ public struct ConnectionMachine: Sendable {
         public var id: String
         /// It has connected before, so failures are worth retrying.
         public var known: Bool
-        /// Only reachable through a Tailscale tunnel.
+        /// It has an address that is only reachable through a Tailscale tunnel.
         public var tailnet: Bool
         public init(id: String, known: Bool, tailnet: Bool = false) { self.id = id; self.known = known; self.tailnet = tailnet }
     }
@@ -81,8 +81,9 @@ public struct ConnectionMachine: Sendable {
         /// The other end showed it's there (its host key arrived).
         case dialAnswered(Int)
         case dialSucceeded(Int)
-        /// `atLogin`: it hung up between its host key and the login.
-        case dialFailed(Int, retryable: Bool, atLogin: Bool = false)
+        /// `atLogin`: it hung up between its host key and the login. `elsewhere`: it has other
+        /// addresses, which weren't given a chance because this one showed its key first.
+        case dialFailed(Int, retryable: Bool, atLogin: Bool = false, elsewhere: Bool = false)
         /// A call got no answer, or typed keys brought nothing back.
         case callTimedOut(Int)
         case linkLost(Int)
@@ -138,6 +139,8 @@ public struct ConnectionMachine: Sendable {
     /// The network changed under a dial that had answered.
     private var movedWhileDialing = false
     private var loginDrops = 0
+    /// Dialled at once for the other addresses, since the last fresh start.
+    private var triedElsewhere = false
     /// Networks tried since the last fresh start: going back to one of them is nothing new.
     private var tried: Set<String> = []
     private var probe = 0
@@ -210,11 +213,12 @@ public struct ConnectionMachine: Sendable {
             state = .connected
             connectedAt = now
             loginDrops = 0
+            triedElsewhere = false
             target?.known = true
             let moved = movedWhileDialing || timers[.redial] != nil
             return cancel(.retry, .redial, .tunnel) + (moved ? start(.debounce, Self.debounce) : [])
 
-        case .dialFailed(let g, let retryable, let atLogin):
+        case .dialFailed(let g, let retryable, let atLogin, let elsewhere):
             guard g == generation, state == .dialing else { return [] }
             // If the network moved meanwhile, that explains it.
             loginDrops = atLogin && !movedWhileDialing ? loginDrops + 1 : 0
@@ -225,6 +229,10 @@ public struct ConnectionMachine: Sendable {
                 attempt = 0
                 let wait = max(0, Self.minRedialGap - (now - lastDial))
                 return drop(to: .waiting(until: now + wait)) + redial(.networkChange, now)
+            }
+            if elsewhere, !triedElsewhere, network?.satisfied != false, !givenUp(now) {
+                triedElsewhere = true
+                return dial(.otherAddress, now)
             }
             return waitToRetry(now)
 
@@ -350,7 +358,7 @@ public struct ConnectionMachine: Sendable {
 
     // MARK: Steps
 
-    private mutating func startOver() { attempt = 0; failingSince = nil; tried = [] }
+    private mutating func startOver() { attempt = 0; failingSince = nil; tried = []; triedElsewhere = false }
 
     private mutating func dial(_ trigger: Trigger, _ now: TimeInterval) -> [Effect] {
         generation += 1

@@ -14,7 +14,12 @@ final class PlainTCPTransport: ByteTransport, @unchecked Sendable {
     /// Set before the connection starts, then only touched on `queue`.
     private var waiting: CheckedContinuation<Void, Error>?
 
-    init(host: String, port: Int) {
+    /// The "host key" every box shows here. -hostkey.machine.<id> plain-tcp pins it.
+    static let key = "plain-tcp"
+    private let checkKey: @Sendable (String) throws -> Void
+
+    init(host: String, port: Int, checkKey: @escaping @Sendable (String) throws -> Void) {
+        self.checkKey = checkKey
         connection = NWConnection(host: .init(host), port: .init(rawValue: UInt16(clamping: port)) ?? 22, using: .tcp)
     }
 
@@ -40,6 +45,7 @@ final class PlainTCPTransport: ByteTransport, @unchecked Sendable {
             }
             connection.start(queue: queue)
         }
+        do { try checkKey(Self.key) } catch { connection.cancel(); throw error }
         read(onBytes, onClose)
     }
 

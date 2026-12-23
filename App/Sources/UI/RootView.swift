@@ -17,7 +17,8 @@ struct RootView: View {
         switch store.phase {
         case .connected: return .main
         case .connecting: return hadSession ? .main : .connecting
-        case .failed: return hadSession ? .main : .failed
+        // The question about a new host key needs the whole screen, also over an old session.
+        case .failed: return hadSession && store.newKey == nil ? .main : .failed
         // Idle with nothing to show (e.g. Cancel on the connecting screen): the
         // failure screen offers Connect and Edit machine instead of a dead spinner.
         case .idle: return hadSession ? .main : .failed

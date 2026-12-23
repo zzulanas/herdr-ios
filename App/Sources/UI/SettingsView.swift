@@ -21,7 +21,7 @@ struct SettingsView: View {
                             Image(systemName: "server.rack").foregroundStyle(HC.muted).frame(width: 22)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(m.label).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg)
-                                Text(verbatim: "\(m.user)@\(m.host):\(m.port)").font(HF.mono(11.5)).foregroundStyle(HC.dim)
+                                Text(verbatim: m.places).font(HF.mono(11.5)).foregroundStyle(HC.dim)
                             }
                             Spacer()
                             if m.id == store.activeMachine?.id { ConnectionDot(phase: store.phase) }
@@ -51,7 +51,11 @@ struct SettingsView: View {
                             Text("Host key").font(HF.ui(13, .medium)).foregroundStyle(HC.muted)
                             Text(fp).font(HF.mono(11)).foregroundStyle(HC.fg).textSelection(.enabled).lineLimit(2)
                         }
-                        Button("Forget host key", role: .destructive) { confirmForget = m }
+                        ForEach(store.connectionLog.otherKeys(of: m.id), id: \.self) { host in
+                            Text("\(host) showed another host key. No login was sent there, but someone may be intercepting connections to it.")
+                                .font(HF.ui(13)).foregroundStyle(HC.blocked)
+                        }
+                        if store.mayForgetHostKey(m) { Button("Forget host key", role: .destructive) { confirmForget = m } }
                     }
                     NavigationLink("Connection log") { ConnectionLogScreen() }
                 }
@@ -59,7 +63,7 @@ struct SettingsView: View {
                                     titleVisibility: .visible, presenting: confirmForget) { m in
                     Button("Forget", role: .destructive) { store.forgetHostKey(m); if store.phase != .connected { store.reconnect() } }
                 } message: { m in
-                    Text("Only after \(m.host) was reinstalled. The next key it presents will be trusted and pinned.")
+                    Text("Only after \(m.label) was reinstalled. The next key it presents will be trusted and pinned.")
                 }
 
                 NotificationSection(showSetup: $showNotifierSetup)

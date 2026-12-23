@@ -14,13 +14,19 @@ final class ConnectionTests: XCTestCase {
 
     private func shot(_ app: XCUIApplication, _ name: String) { saveShot(app, name, in: self) }
 
-    /// `known`: the machine has connected before. `ssh`: the real transport.
-    private func launch(host: String = "127.0.0.1", port: Int, known: Bool = true, ssh: Bool = false) -> XCUIApplication {
-        let json = #"[{"id":"\#(Self.id)","label":"my-box","host":"\#(host)","port":\#(port),"user":"dev","usePassword":false}]"#
+    /// `known`: the machine has connected before. `ssh`: the real transport. `other`: the port of a
+    /// second address on 127.0.0.1. `pin`: its host key; plain TCP always shows "plain-tcp".
+    private func launch(host: String = "127.0.0.1", port: Int, known: Bool = true, ssh: Bool = false,
+                        other: Int? = nil, pin: String? = nil, id: String = ConnectionTests.id,
+                        oldPin: String? = nil) -> XCUIApplication {
+        let more = other.map { #","addresses":[{"host":"\#(host)","port":\#(port)},{"host":"127.0.0.1","port":\#($0)}]"# } ?? ""
+        let json = #"[{"id":"\#(id)","label":"my-box","host":"\#(host)","port":\#(port),"user":"dev","usePassword":false\#(more)}]"#
         let app = XCUIApplication()
         app.launchArguments += ["-machines", "<" + json.utf8.map { String(format: "%02x", $0) }.joined() + ">",
                                 "-connectionLog", "<7b7d>",      // start with an empty log
-                                "-agentViewMode", "chat", "-reached." + Self.id, known ? "\(host):\(port)" : "never"] + themeArgs
+                                "-agentViewMode", "chat", "-reached." + id, known ? "\(host):\(port)" : "never"] + themeArgs
+        if let oldPin { app.launchArguments += ["-hostkey.\(host):\(port)", oldPin] }
+        if let pin { app.launchArguments += ["-hostkey.machine." + id, pin] }
         if !ssh { app.launchEnvironment["HERDR_DEBUG_PLAIN_TCP"] = "1" }
         app.launch()
         return app
@@ -122,6 +128,123 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(app.buttons["Copied"].firstMatch.waitForExistence(timeout: 2))
         sleep(1)
         shot(app, "log-in-settings")
+    }
+
+    // MARK: Several addresses
+
+    private func openLog(_ app: XCUIApplication) -> String {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'my-box, '")).firstMatch.tap()
+        let row = app.buttons["Connection log"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "no log in Settings")
+        row.tap()
+        XCTAssertTrue(app.staticTexts["connection-log"].firstMatch.waitForExistence(timeout: 5))
+        return log(app)
+    }
+
+    /// The first address is silent, as a home address is on another network.
+    func testTheAddressThatAnswersIsUsed() throws {
+        let core = try FakeCore()
+        try core.open()
+        defer { core.shut() }
+        let app = launch(host: "192.0.2.10", port: 22, other: core.port, pin: "plain-tcp")
+        XCTAssertTrue(home(app).waitForExistence(timeout: 7), "it waited for the silent address")
+        let text = openLog(app)
+        shot(app, "log-two-addresses")
+        XCTAssertTrue(text.contains("192.0.2.10:22 (public): from") && text.contains("closed"), text)
+        XCTAssertTrue(text.contains("127.0.0.1:\(core.port) (loopback): from") && text.contains("answered first"), text)
+    }
+
+    /// Both show another key: the usual stop, no retry, and only then the way to forget it.
+    func testAChangedKeyStops() throws {
+        let a = try FakeCore(), b = try FakeCore()
+        try a.open(); try b.open()
+        defer { a.shut(); b.shut() }
+        let app = launch(port: a.port, other: b.port, pin: "another-key")
+        XCTAssertTrue(app.buttons["Forget host key"].waitForExistence(timeout: 10), "no way out")
+        XCTAssertTrue(text(app, containing: "host key changed").exists)
+        shot(app, "host-key-changed")
+        sleep(4)
+        XCTAssertFalse(app.staticTexts["retry-status"].exists, "it goes on trying")
+        XCTAssertFalse(home(app).exists)
+        XCTAssertTrue(a.connections > 0 && b.connections > 0, "an address was left out")
+        XCTAssertTrue(a.silent && b.silent, "it spoke to a box with the wrong key")
+    }
+
+    /// The machine shows its own key and then fails otherwise: forgetting it would only do harm.
+    func testNoForgettingWhenTheKeyWasRight() throws {
+        let core = try FakeCore()
+        core.mute = true
+        try core.open()
+        defer { core.shut() }
+        let app = launch(port: core.port, pin: "plain-tcp")
+        XCTAssertTrue(text(app, containing: "didn't reply").waitForExistence(timeout: 40), "no failure")
+        app.buttons["Edit machine"].tap()
+        XCTAssertTrue(app.buttons["Save and connect"].waitForExistence(timeout: 5))
+        app.swipeUp()
+        XCTAssertFalse(app.buttons["form-forget-host-key"].exists)
+    }
+
+    /// After a reinstall Edit machine has the way out. The pin comes from an older version's entry,
+    /// for a machine of its own: one given as a launch argument couldn't be forgotten.
+    func testForgettingAHostKeyInEditMachine() throws {
+        let core = try FakeCore()
+        try core.open()
+        defer { core.shut() }
+        let app = launch(port: core.port, id: UUID().uuidString, oldPin: "another-key")
+        XCTAssertTrue(app.buttons["Edit machine"].waitForExistence(timeout: 15), "it took a changed key")
+        XCTAssertTrue(core.silent)
+        app.buttons["Edit machine"].tap()
+        let forget = app.buttons["form-forget-host-key"]
+        XCTAssertTrue(forget.waitForExistence(timeout: 5), "no way out")
+        for _ in 0..<3 where !forget.isHittable { app.swipeUp() }
+        shot(app, "form-host-key")
+        forget.tap()
+        XCTAssertTrue(text(app, containing: "someone may be intercepting").waitForExistence(timeout: 5), "no warning")
+        XCTAssertTrue(core.silent)
+        app.buttons["Forget"].firstMatch.tap()
+        XCTAssertTrue(text(app, containing: "Host key forgotten").waitForExistence(timeout: 5))
+        app.swipeUp()
+        app.buttons["Save and connect"].tap()
+        XCTAssertTrue(home(app).waitForExistence(timeout: 15), "it didn't connect")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'my-box, '")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["Connection log"].waitForExistence(timeout: 15), "no Settings")
+        XCTAssertFalse(app.buttons["Forget host key"].exists, "offered while the machine shows this very key")
+    }
+
+    /// With a password, a machine's first key is a question, and nothing is sent before the answer.
+    func testAPasswordWaitsForTrust() throws {
+        let stranger = try FakeCore(), core = try FakeCore()       // closed for now
+        let app = launch(port: stranger.port, known: false, other: core.port, pin: "")
+        XCTAssertTrue(app.buttons["Edit machine"].waitForExistence(timeout: 15), "no failure screen")
+        try stranger.open(); try core.open()
+        defer { stranger.shut(); core.shut() }
+        app.buttons["Edit machine"].tap()
+        let toggle = app.switches["Use a password"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        let password = app.secureTextFields.firstMatch
+        XCTAssertTrue(password.waitForExistence(timeout: 3))
+        password.tap(); password.typeText("not-a-real-one")
+        app.swipeUp()
+        app.buttons["Save and connect"].tap()
+        let trust = app.buttons["Trust"]
+        XCTAssertTrue(trust.waitForExistence(timeout: 10), "it didn't ask")
+        XCTAssertTrue(app.staticTexts["new-host-key"].exists)
+        shot(app, "trust-new-key")
+        sleep(3)
+        XCTAssertTrue(stranger.silent && core.silent, "it logged in before the answer")
+        XCTAssertFalse(app.staticTexts["retry-status"].exists)
+        app.buttons["Try the other address"].tap()
+        sleep(3)
+        XCTAssertTrue(trust.waitForExistence(timeout: 10), "it didn't ask about the other one")
+        XCTAssertTrue(stranger.silent && core.silent)
+        // iOS offers to save the password some seconds later, and its sheet covers Trust.
+        let notNow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Not Now"]
+        for b in [notNow, app.buttons["Not Now"]] where b.waitForExistence(timeout: b == notNow ? 10 : 1) { b.tap(); sleep(1); break }
+        XCTAssertTrue(trust.isHittable, "something covers Trust")
+        trust.tap()
+        XCTAssertTrue(home(app).waitForExistence(timeout: 10), "Trust didn't connect")
+        XCTAssertTrue(stranger.silent, "it went back to the first address")
     }
 
     // MARK: Away and back
@@ -313,6 +436,8 @@ private final class FakeCore: @unchecked Sendable {
     func hangUp() { queue.sync { peers.forEach { $0.c.cancel() } } }
 
     func count(_ method: String) -> Int { queue.sync { calls[method, default: 0] } }
+    /// Nobody has sent a byte.
+    var silent: Bool { queue.sync { received.isEmpty } }
     var connections: Int { queue.sync { peers.count } }
     func heard(_ s: String) -> Bool { until(20) { self.received.range(of: Data(s.utf8)) != nil } }
     func wait(connections n: Int, timeout: TimeInterval) -> Bool { until(timeout) { self.peers.count >= n } }

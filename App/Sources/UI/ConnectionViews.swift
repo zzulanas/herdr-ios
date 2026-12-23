@@ -19,6 +19,13 @@ struct OnboardingView: View {
                     }
                     .padding(.top, 24)
 
+                    if store.machinesUnreadable {
+                        Label("This version of Herdr can't read your saved machines. A copy stays on this phone. Updating Herdr may bring them back; adding a machine here starts a new list.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(HF.ui(14)).foregroundStyle(HC.blocked)
+                            .accessibilityIdentifier("machines-unreadable")
+                    }
+
                     MachineForm(machine: store.machines.first ?? MachineConfig(), isFirstRun: true)
                 }
                 .padding(.horizontal, 18)
@@ -43,8 +50,13 @@ struct MachineForm: View {
     @State private var original: MachineConfig?
     @State private var password = ""
     @State private var portText = ""
+    /// The second address: a host, or host:port when its port isn't the first one's.
+    @State private var other = ""
     @State private var badPort = false
+    @State private var badOther = false
     @State private var copied: String?
+    @State private var confirmForget = false
+    @State private var forgotten = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -52,7 +64,9 @@ struct MachineForm: View {
             VStack(spacing: 0) {
                 field("Name", text: $machine.label, prompt: "my-box")
                 divider
-                field("Host", text: $machine.host, prompt: "100.x.y.z or my-box.local", keyboard: .URL)
+                field("Host", text: $machine.host, prompt: "box.example.com or 100.64.0.10", keyboard: .URL)
+                divider
+                field("Other address", text: $other, prompt: "Optional", keyboard: .URL, wide: true)
                 divider
                 field("Port", text: $portText, prompt: "22", keyboard: .numberPad)
                 divider
@@ -75,9 +89,14 @@ struct MachineForm: View {
             .herdrCard()
 
             if !machine.usePassword { keySection }
+            hostKeySection
 
-            if badPort {
-                Label("Port must be a number from 1 to 65535.", systemImage: "exclamationmark.triangle.fill")
+            Text("If the machine has another address, for example one at home and one over Tailscale, Herdr uses whichever answers.")
+                .font(HF.ui(12.5)).foregroundStyle(HC.dim)
+                .padding(.top, 10).padding(.horizontal, 6)
+
+            if badPort || badOther {
+                Label(badPort ? "Port must be a number from 1 to 65535." : "The other address must be a host, or host:port.", systemImage: "exclamationmark.triangle.fill")
                     .font(HF.ui(14)).foregroundStyle(HC.blocked)
                     .padding(.top, 18).padding(.horizontal, 6)
             }
@@ -93,15 +112,18 @@ struct MachineForm: View {
             .disabled(machine.host.trimmingCharacters(in: .whitespaces).isEmpty || machine.user.isEmpty)
             .padding(.top, 22)
         }
-        .onAppear { portText = String(machine.port); original = machine }
+        .onAppear { portText = String(machine.port); other = otherText(of: machine); original = machine }
         .onChange(of: portText) { badPort = false }
+        .onChange(of: other) { badOther = false }
         .onChange(of: hasEdits) { _, e in edited.wrappedValue = e }
     }
 
     private var hasEdits: Bool {
         guard let original else { return false }
-        return machine != original || portText != String(original.port) || !password.isEmpty
+        return machine != original || portText != String(original.port) || other != otherText(of: original) || !password.isEmpty
     }
+
+    private func otherText(of m: MachineConfig) -> String { m.otherAddresses.first?.text(besidePort: m.port) ?? "" }
 
     @ViewBuilder private var keySection: some View {
         let key = store.publicKeyLine()
@@ -143,6 +165,33 @@ struct MachineForm: View {
         .herdrCard()
     }
 
+    /// The way out after a reinstall, also when Herdr goes on trying because another machine
+    /// answered at a home address. Not when the machine has just shown this very key.
+    @ViewBuilder private var hostKeySection: some View {
+        if forgotten {
+            Text("Host key forgotten. The next key it presents will be pinned.")
+                .font(HF.ui(13)).foregroundStyle(HC.muted)
+                .padding(.top, 18).padding(.horizontal, 6)
+        } else if store.mayForgetHostKey(machine), let pinned = store.hostKeyFingerprint(machine) {
+            SectionLabel(title: "Host key")
+            VStack(alignment: .leading, spacing: 12) {
+                Text(pinned).font(HF.mono(11.5)).foregroundStyle(HC.fg).textSelection(.enabled)
+                Button(role: .destructive) { confirmForget = true } label: { Label("Forget host key", systemImage: "key.slash") }
+                    .buttonStyle(.glass)
+                    .font(HF.ui(14, .medium))
+                    .accessibilityIdentifier("form-forget-host-key")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .herdrCard()
+            .confirmationDialog("Forget \(original?.label ?? machine.label)'s host key?", isPresented: $confirmForget, titleVisibility: .visible) {
+                Button("Forget", role: .destructive) { store.forgetHostKey(machine); forgotten = true }
+            } message: {
+                Text("Only do this if \(original?.label ?? machine.label) was reinstalled; the next key it presents will be trusted. Otherwise someone may be intercepting the connection.")
+            }
+        }
+    }
+
     private func installLine(_ key: String) -> String {
         "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '\(key)' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
     }
@@ -161,6 +210,12 @@ struct MachineForm: View {
         m.user = m.user.trimmingCharacters(in: .whitespaces)
         if m.label.trimmingCharacters(in: .whitespaces).isEmpty { m.label = m.host }
         m.port = number
+        let text = other.trimmingCharacters(in: .whitespaces)
+        // Left as it was, it keeps its port when the first address gets another one.
+        let same = original.flatMap { text == otherText(of: $0) ? $0.otherAddresses.first : nil }
+        let second = same ?? MachineAddress(text, defaultPort: number)
+        guard text.isEmpty || second != nil else { badOther = true; return }
+        m.otherAddresses = (second.map { [$0] } ?? []) + m.otherAddresses.dropFirst()
         store.saveMachine(m, password: m.usePassword && !password.isEmpty ? password : nil)
         store.connect(to: m)
         dismiss()
@@ -170,9 +225,9 @@ struct MachineForm: View {
         Rectangle().fill(HC.border).frame(height: HM.hairline).padding(.leading, 14)
     }
 
-    private func field(_ label: String, text: Binding<String>, prompt: String, keyboard: UIKeyboardType = .default) -> some View {
+    private func field(_ label: String, text: Binding<String>, prompt: String, keyboard: UIKeyboardType = .default, wide: Bool = false) -> some View {
         HStack {
-            Text(label).font(HF.ui(15.5)).foregroundStyle(HC.muted).frame(width: 84, alignment: .leading)
+            Text(label).font(HF.ui(15.5)).foregroundStyle(HC.muted).frame(width: wide ? 108 : 84, alignment: .leading)
             TextField(prompt, text: text)
                 .font(HF.ui(15.5))
                 .foregroundStyle(HC.fg)
@@ -200,7 +255,7 @@ struct ConnectingView: View {
                 Text("Connecting to \(store.machineTitle)")
                     .font(HF.ui(19, .semibold)).foregroundStyle(HC.fg)
                 if let m = store.activeMachine {
-                    Text(verbatim: "\(m.user)@\(m.host):\(m.port)").font(HF.mono(12.5)).foregroundStyle(HC.dim)
+                    Text(verbatim: m.places).font(HF.mono(12.5)).foregroundStyle(HC.dim).multilineTextAlignment(.center)
                 }
             }
             VStack(alignment: .leading, spacing: 12) {
@@ -249,6 +304,25 @@ struct ConnectingView: View {
 
 // MARK: Failure
 
+/// A machine's first host key, to compare with what the machine itself says.
+private struct TrustCard: View {
+    var key: AppStore.NewKey
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Host key at \(key.address.host)").font(HF.ui(13, .medium)).foregroundStyle(HC.muted)
+            Text(key.fingerprint).font(HF.mono(13)).foregroundStyle(HC.fg).textSelection(.enabled)
+                .accessibilityIdentifier("new-host-key")
+            Text("To see it on the machine, run there:").font(HF.ui(13)).foregroundStyle(HC.muted).padding(.top, 4)
+            Text(verbatim: "for f in /etc/ssh/ssh_host_*.pub; do ssh-keygen -lf $f; done")
+                .font(HF.mono(11.5)).foregroundStyle(HC.fg).textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .herdrCard()
+    }
+}
+
 struct FailureView: View {
     @Environment(AppStore.self) private var store
     /// Shows the machine form. RootView presents it: saving reconnects, which takes this
@@ -262,29 +336,40 @@ struct FailureView: View {
                 Image(systemName: "bolt.horizontal.circle")
                     .font(.system(size: 44, weight: .light)).foregroundStyle(HC.blocked)
                     .padding(.top, 60)
-                Text(store.phase == .idle ? "Not connected to \(store.machineTitle)" : "Couldn't connect to \(store.machineTitle)")
+                Text(store.newKey != nil ? "Is this \(store.machineTitle)?" : store.phase == .idle ? "Not connected to \(store.machineTitle)" : "Couldn't connect to \(store.machineTitle)")
                     .font(HF.ui(20, .semibold)).foregroundStyle(HC.fg)
                     .multilineTextAlignment(.center)
                 if case .failed(let msg) = store.phase {
                     Text(msg).font(HF.ui(15)).foregroundStyle(HC.muted).multilineTextAlignment(.center)
                 }
                 if let m = store.activeMachine {
-                    Text(verbatim: "\(m.user)@\(m.host):\(m.port)").font(HF.mono(12.5)).foregroundStyle(HC.dim)
+                    Text(verbatim: m.places).font(HF.mono(12.5)).foregroundStyle(HC.dim).multilineTextAlignment(.center)
                 }
                 RetryStatus()
+                if let k = store.newKey { TrustCard(key: k) }
                 GlassEffectContainer {
                     HStack(spacing: 12) {
                         Button { editing = true } label: { Label("Edit machine", systemImage: "server.rack") }
                             .buttonStyle(.glass)
-                        Button { store.reconnect() } label: {
-                            Label(store.phase == .idle ? "Connect" : "Retry", systemImage: "arrow.clockwise").padding(.horizontal, 8)
+                        if let k = store.newKey {
+                            Button { store.trust(k) } label: { Label("Trust", systemImage: "checkmark.shield").padding(.horizontal, 8) }
+                                .buttonStyle(.glassProminent)
+                        } else {
+                            Button { store.reconnect() } label: {
+                                Label(store.phase == .idle ? "Connect" : "Retry", systemImage: "arrow.clockwise").padding(.horizontal, 8)
+                            }
+                            .buttonStyle(.glassProminent)
                         }
-                        .buttonStyle(.glassProminent)
                     }
                     .font(HF.ui(15.5, .semibold))
                     .controlSize(.large)
                 }
                 .padding(.top, 6)
+                if let k = store.newKey, store.activeMachine?.addresses.count ?? 1 > 1 {
+                    Button("Try the other address") { store.tryOtherAddress(than: k) }
+                        .buttonStyle(.glass)
+                        .font(HF.ui(15, .medium))
+                }
                 // A tapped push can lead here from a machine that works: this is the way back.
                 ForEach(store.machines.filter { $0.id != store.activeMachine?.id }) { m in
                     Button { store.connect(to: m) } label: { Label("Connect to \(m.label)", systemImage: "arrow.left.arrow.right") }
@@ -297,13 +382,13 @@ struct FailureView: View {
                     }
                     .buttonStyle(.glass)
                     .font(HF.ui(15, .medium))
-                    .confirmationDialog("Forget \(m.host)'s host key?", isPresented: $confirmForget, titleVisibility: .visible) {
+                    .confirmationDialog("Forget \(m.label)'s host key?", isPresented: $confirmForget, titleVisibility: .visible) {
                         Button("Forget and reconnect", role: .destructive) {
                             store.forgetHostKey(m)
                             store.reconnect()
                         }
                     } message: {
-                        Text("Pinned: \(store.hostKeyFingerprint(m) ?? "none"). Only do this if \(m.host) was reinstalled; the next key it presents will be trusted.")
+                        Text("Pinned: \(store.hostKeyFingerprint(m) ?? "none"). Only do this if \(m.label) was reinstalled; the next key it presents will be trusted.")
                     }
                 }
                 diagnostics
