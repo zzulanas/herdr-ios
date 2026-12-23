@@ -343,7 +343,7 @@ final class ReviewTests: XCTestCase {
         XCTAssertTrue(all.waitForExistence(timeout: 10), "it's cut, and there is no way to the rest")
         saveShot(app, "answer-elsewhere-long", in: self)
         let cut = text(app, "Looks good, and thank you").frame.height
-        XCTAssertGreaterThan(cut, 110, "it was squeezed to fewer than eight lines")
+        XCTAssertGreaterThan(cut, 145, "it was squeezed to fewer than eight lines")
         all.tap()
         let whole = app.staticTexts["whole-comment"]
         XCTAssertTrue(whole.waitForExistence(timeout: 5), "it didn't open")
@@ -368,7 +368,7 @@ final class ReviewTests: XCTestCase {
         sleep(1)
         saveShot(app, "answer-two-long-comments", in: self)
         for s in ["Looks good, and thank you", "Ship it, but only"] {
-            XCTAssertGreaterThan(text(app, s).frame.height, 70, "\(s) was squeezed to fewer than five lines")
+            XCTAssertGreaterThan(text(app, s).frame.height, 90, "\(s) was squeezed to fewer than five lines")
         }
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == 'Show the whole comment'")).count, 2)
     }
@@ -521,7 +521,7 @@ final class ReviewTests: XCTestCase {
             let part = text(app, s).frame
             XCTAssertGreaterThan(part.minY, bar.maxY, "\(s) runs off the top", line: line)
             XCTAssertLessThan(part.maxY, window.maxY, "\(s) runs off the bottom", line: line)
-            if also.contains(s) { XCTAssertGreaterThan(part.height, CGFloat(lines) * 22, "\(s) was squeezed", line: line) }
+            if also.contains(s) { XCTAssertGreaterThan(part.height, CGFloat(lines) * 30, "\(s) was squeezed", line: line) }
         }
         if let button { XCTAssertTrue(app.buttons[button].isHittable, "\(button) can't be tapped", line: line) }
         app.terminate()
