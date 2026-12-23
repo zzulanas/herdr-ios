@@ -286,6 +286,7 @@ extension ConnectionMachine.Trigger {
         case .coldLaunch: "app opened"
         case .user: "asked to connect"
         case .retry: "automatic retry"
+        case .otherAddress: "trying another address"
         case .offlineCheck: "check while offline"
         case .networkChange: "network changed"
         case .tunnelAppeared: "tunnel appeared"

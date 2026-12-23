@@ -82,9 +82,10 @@ public struct AddressFailure: Equatable, Sendable {
     /// So it only counts as a changed key when no other address could still be the machine.
     public static func telling(_ all: [AddressFailure]) -> AddressFailure {
         func anyNetworks(_ f: AddressFailure) -> Bool { AddressKind(f.address.host).homeOnly }
+        // The machine itself. Whatever keys other addresses showed, its own hasn't changed.
+        if let reached = all.first(where: \.keyAccepted) { return reached }
         let wrong = all.filter { $0.failure == .hostKeyChanged }, rest = all.filter { $0.failure != .hostKeyChanged }
         if let w = wrong.first(where: { !anyNetworks($0) }) ?? (rest.isEmpty ? wrong.first : nil) { return w }
-        if let reached = rest.first(where: \.keyAccepted) { return reached }
         // A refusal at a home address may be another machine's too: the others know better.
         func rank(_ f: AddressFailure) -> Int { (anyNetworks(f) ? 100 : 0) + (progress.firstIndex(of: f.failure) ?? 50) }
         return rest.min { rank($0) < rank($1) }!

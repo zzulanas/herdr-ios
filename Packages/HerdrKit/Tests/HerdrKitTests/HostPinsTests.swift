@@ -103,6 +103,15 @@ import Testing
         #expect(AddressFailure.telling([fail(home, .hostKeyChanged), fail(tail, .hostKeyChanged)]).address.host == tail)
     }
 
+    /// One address is the machine: its key hasn't changed, so nothing may offer to forget it.
+    @Test func aMatchingAddressRulesOutAChangedKey() {
+        for f in [ConnectFailure.loginRefused, .droppedAtLogin, .tooSlow, .other] {
+            let all = [fail(tail, .hostKeyChanged), fail(home, f, got: true)]
+            #expect(AddressFailure.telling(all).failure == f)
+            #expect(AddressFailure.telling(all.reversed()).failure == f)
+        }
+    }
+
     @Test func theMostTellingFailure() {
         #expect(AddressFailure.telling([fail(home, .noAnswer), fail(tail, .noAnswer)]).address.host == tail)
         #expect(AddressFailure.telling([fail(home, .refused), fail(tail, .noAnswer)]).address.host == tail, "maybe another machine's refusal")

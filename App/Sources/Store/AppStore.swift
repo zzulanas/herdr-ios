@@ -111,7 +111,15 @@ final class AppStore {
     /// The running attempt's number in the log, and when it began.
     @ObservationIgnored private var attempt: (id: Int, start: Date)?
     /// Why we aren't connected, with the network as it was then.
-    @ObservationIgnored private var lastFailure: (what: ConnectFailure, detail: String?, network: NetworkState?)?
+    @ObservationIgnored private var lastFailure: Failure?
+    private struct Failure {
+        var what: ConnectFailure
+        var detail: String?
+        var network: NetworkState?
+        /// The address it comes from; nil = the first.
+        var address: MachineAddress?
+        var strangers: [String] = []
+    }
     /// An automatic try after a failure: the failure stays on screen meanwhile.
     @ObservationIgnored private var quietDial = false
     @ObservationIgnored private var sceneActive = true
@@ -127,8 +135,10 @@ final class AppStore {
     let reviews = ReviewStore()
     @ObservationIgnored private var machineList = MachineList(.standard)
     @ObservationIgnored private let pins = HostPins(.standard)
-    /// The host key this attempt's machine showed; pinned once herdr-core has said hello there.
-    @ObservationIgnored private var shownKey: String?
+    /// This attempt at the machine's addresses.
+    @ObservationIgnored private var race: RaceTransport?
+    /// This address showed the right key last time, and then failed. It comes last until something connects.
+    @ObservationIgnored private var unlucky: MachineAddress?
 
     init() {
         reviews.app = self
@@ -191,6 +201,7 @@ final class AppStore {
         if demoConnect(to: machine) { return }
         #endif
         if activeMachineID != machine.id {
+            unlucky = nil
             send(.disconnect)
             flushAttentionSave()
             activeMachineID = machine.id
@@ -223,6 +234,11 @@ final class AppStore {
         if let password { KeyStore.setPassword(password, for: m.id) }
         if let old { pins.edited(m, from: old) }
         pins.adopt([m])
+        // It has connected before, also if the address that says so was replaced.
+        let reached = "reached." + m.id.uuidString
+        if let old, old.samePlace(as: m), old.addresses.contains(where: { "\($0)" == defaults.string(forKey: reached) }) {
+            defaults.set("\(m.addresses[0])", forKey: reached)
+        }
         if activeMachineID == nil { activeMachineID = m.id }
         // Possibly another box, also when it isn't the active one: unsent text was for the old one's agents.
         if let old, !old.samePlace(as: m) { forgetBox(of: old) }
@@ -306,7 +322,7 @@ final class AppStore {
         saveLog()
         KeyStore.setPassword(nil, for: id)
         pins.removed(m)
-        for k in ["attention.", "view.", "home.", "reached."] { defaults.removeObject(forKey: k + id.uuidString) }
+        for k in ["attention.", "view.", "home.", "reached."].map({ $0 + id.uuidString }) + Self.winnerKeys(id) { defaults.removeObject(forKey: k) }
     }
 
     /// The app's own SSH public key, OpenSSH one-line form ("ssh-ed25519 AAAA... herdr-ios").
@@ -794,7 +810,7 @@ final class AppStore {
             Task { [weak self] in
                 let alive = await c?.probe() ?? false
                 guard let self, gen == self.generation else { return }
-                if !alive { self.lastFailure = (.dropped, nil, self.network) }
+                if !alive { self.lastFailure = Failure(what: .dropped, network: self.network) }
                 self.send(.probeFinished(gen, probe: probe, alive: alive))
             }
         case .checkTunnel:
@@ -833,10 +849,9 @@ final class AppStore {
         case .idle, .suspended: next = .idle
         case .connected, .probing: next = .connected
         case .dialing: return       // `dial` and its steps set it
-        case .offline: next = .failed(message(.noAnswer, nil, network))
+        case .offline: next = .failed(message(Failure(what: .noAnswer, network: network)))
         case .waiting, .paused, .needsUser:
-            let f = lastFailure ?? (.dropped, nil, network)
-            next = .failed(message(f.what, f.detail, f.network ?? network))
+            next = .failed(message(lastFailure ?? Failure(what: .dropped, network: network)))
         }
         connectStep = -1
         guard phase != next else { return }
@@ -844,18 +859,32 @@ final class AppStore {
         if next == .connected { settleKeyCalls() }      // the new snapshot may show what became of a key
     }
 
-    private func message(_ what: ConnectFailure, _ detail: String?, _ network: NetworkState?) -> String {
+    private func message(_ f: Failure) -> String {
         guard let m = currentMachine() else { return "Not connected" }
-        return FailureMessage(failure: what, name: machineTitle, host: m.host, port: m.port, user: m.user,
-                              network: network, retrying: link.retrying, detail: detail).text
+        let at = f.address ?? m.addresses[0]
+        return FailureMessage(failure: f.what, name: machineTitle, host: at.host, port: at.port, user: m.user,
+                              network: f.network ?? network, retrying: link.retrying, detail: f.detail, strangers: f.strangers).text
     }
 
     private func target(for m: MachineConfig) -> ConnectionMachine.Target {
         // `reached` is newer than some installs: there, a pinned key plus a learned home say the same.
         let reached = defaults.string(forKey: "reached." + m.id.uuidString)
         let before = reached == nil && hostKeyFingerprint(m) != nil && defaults.string(forKey: "home." + m.id.uuidString) != nil
-        return .init(id: "\(m.id) \(m.user)@\(m.host):\(m.port) \(m.usePassword)",
-                     known: before || reached == "\(m.host):\(m.port)", tailnet: AddressKind(m.host) == .tailnet)
+        return .init(id: "\(m.id) \(m.user)@\(m.addresses) \(m.usePassword)",
+                     known: before || m.addresses.contains { "\($0)" == reached },
+                     tailnet: m.addresses.contains { AddressKind($0.host) == .tailnet })
+    }
+
+    /// Where the last address that connected on this kind of network is kept.
+    private func winnerKey(_ m: MachineConfig) -> String {
+        "winner.\(network?.wifi == true ? "wifi" : network?.cellular == true ? "cellular" : "other")." + m.id.uuidString
+    }
+    private static func winnerKeys(_ id: UUID) -> [String] { ["wifi", "cellular", "other"].map { "winner.\($0)." + id.uuidString } }
+
+    private func dialOrder(_ m: MachineConfig) -> [MachineAddress] {
+        let last = defaults.string(forKey: winnerKey(m))
+        return AddressRace.order(m.addresses, lastWinner: m.addresses.first { "\($0)" == last }, unlucky: unlucky,
+                                 cellularOnly: network?.cellular == true && network?.wifi != true)
     }
 
     private func dial(_ gen: Int, _ trigger: ConnectionMachine.Trigger) {
@@ -864,8 +893,9 @@ final class AppStore {
         nextRetry = nil
         connectStep = 0
         if case .failed = phase, trigger != .user, trigger != .coldLaunch { quietDial = true } else { quietDial = false }
+        let place = m.addresses.count > 1 ? machineTitle : m.host
         // Synchronously, so no frame shows the idle/failure screen before the task runs.
-        if !quietDial { phase = .connecting(hello != nil ? "Reconnecting to \(m.host)" : "Opening SSH to \(m.host)") }
+        if !quietDial { phase = .connecting(hello != nil ? "Reconnecting to \(place)" : "Opening SSH to \(place)") }
         attempt = (connectionLog.begin(trigger, host: m.host, port: m.port, network: network, machine: m.id), Date())
         loggedThisLaunch = true
         saveLog()
@@ -881,14 +911,25 @@ final class AppStore {
 
     private func runConnect(_ m: MachineConfig, gen: Int) async {
         guard gen == generation, !Task.isCancelled else { return }      // outdated before it began
-        shownKey = nil
         let auth: CitadelTransport.Auth
         do {
             if m.usePassword, let pw = KeyStore.password(for: m.id) { auth = .password(pw) } else { auth = .key(try KeyStore.signingKey()) }
         } catch {
             dialFailed(error, gen: gen); return
         }
-        let c = HerdrClient(transport: transport(to: m, auth: auth, gen: gen))
+        let known = pins.pin(of: m)
+        let race = RaceTransport(dialOrder(m), rule: known.map { .pinned($0) } ?? .inOrder) { [weak self] address, check in
+            Self.leg(to: address, user: m.user, auth: auth, check: { key in
+                try check(key)
+                let at = Date()
+                Task { @MainActor in self?.answered(gen: gen, at: at) }
+            }, onOpen: {
+                let at = Date()
+                Task { @MainActor in self?.loggedIn(gen: gen, at: at) }
+            })
+        }
+        self.race = race
+        let c = HerdrClient(transport: race)
         c.onDisconnect = { [weak self] _ in self?.connectionLost(gen: gen) }
         c.onSuspect = { [weak self] in self?.send(.callTimedOut(gen)) }
         client = c
@@ -897,7 +938,7 @@ final class AppStore {
             guard gen == generation else { c.close(); return }
             mark(.hello, gen: gen)
             // Only now: whatever answered the first time runs herdr-core, so it's no stranger's box.
-            if let shownKey, !pins.save(shownKey, for: m) { throw WrongHostKey(shown: shownKey) }
+            if known == nil, let key = race.winner?.key, !pins.save(key, for: m) { throw WrongHostKey(shown: key) }
             identify(info.coreID, at: m)
             hello = info
             diagnostics = ""
@@ -917,7 +958,9 @@ final class AppStore {
             guard c.isConnected else { throw HerdrError.lost }
             hostKeyMismatch = false
             lastFailure = nil
-            defaults.set("\(m.host):\(m.port)", forKey: "reached." + m.id.uuidString)
+            unlucky = nil
+            defaults.set("\(m.addresses[0])", forKey: "reached." + m.id.uuidString)
+            if m.addresses.count > 1, let w = race.winner { defaults.set("\(w.address)", forKey: winnerKey(m)) }
             mark(.ready, gen: gen)
             endAttempt(.connected)
             send(.dialSucceeded(gen))
@@ -930,49 +973,55 @@ final class AppStore {
         }
     }
 
-    private func transport(to m: MachineConfig, auth: CitadelTransport.Auth, gen: Int) -> ByteTransport {
+    /// One address of a machine. `check` decides whether to log in there.
+    private nonisolated static func leg(to a: MachineAddress, user: String, auth: CitadelTransport.Auth, check: @escaping RaceTransport.KeyCheck,
+                                        onOpen: @escaping @Sendable () -> Void) -> ByteTransport {
         #if DEBUG
-        if PlainTCPTransport.isOn { return PlainTCPTransport(host: m.host, port: m.port) }
+        if PlainTCPTransport.isOn { return PlainTCPTransport(host: a.host, port: a.port, checkKey: check) }
         #endif
-        let known = pins.pin(of: m)
-        let t = CitadelTransport(host: m.host, port: m.port, user: m.user, auth: auth) { [weak self] key in
-            guard known == nil || key == known else { throw WrongHostKey(shown: key) }
-            let at = Date()
-            Task { @MainActor in
-                guard let self, gen == self.generation else { return }
-                self.shownKey = key
-                self.mark(.key, gen: gen, at: at)
-                self.send(.dialAnswered(gen))
-            }
-        }
-        t.onOpen = { [weak self] in
-            let at = Date()
-            Task { @MainActor in
-                self?.mark(.login, gen: gen, at: at)
-                // SSH is up. Late if the core has already answered: never step back.
-                guard let self, self.connectStep == 0 else { return }
-                _ = self.step("Starting herdr-core", 1, gen)
-            }
-        }
+        let t = CitadelTransport(host: a.host, port: a.port, user: user, auth: auth, checkKey: check)
+        t.onOpen = onOpen
         return t
+    }
+
+    /// The machine showed its host key.
+    private func answered(gen: Int, at: Date) {
+        mark(.key, gen: gen, at: at)
+        send(.dialAnswered(gen))
+    }
+
+    private func loggedIn(gen: Int, at: Date) {
+        mark(.login, gen: gen, at: at)
+        // SSH is up. Late if the core has already answered: never step back.
+        guard connectStep == 0 else { return }
+        _ = step("Starting herdr-core", 1, gen)
     }
 
     private func dialFailed(_ error: Error, gen: Int) {
         guard gen == generation else { return }
+        var error = error, at = race?.winner?.address, strangers: [String] = []
+        if let none = error as? RaceTransport.Failed {
+            error = none.reason
+            at = none.failure.address
+            strangers = AddressFailure.strangers(none.all)
+        }
         var what = error is KeyStore.KeyError ? .noKey : ConnectFailure(error)
         let steps = connectionLog.entries.last { $0.id == attempt?.id }?.steps.map(\.step) ?? []
         if what == .other || what == .dropped, let last = steps.last { what = last == .key ? .droppedAtLogin : .dropped }
         var detail = (error as? LocalizedError)?.errorDescription ?? "\(error)"
         if let wrong = error as? WrongHostKey, let m = currentMachine() {
-            detail = FailureMessage.changedKey(name: machineTitle, host: m.host, was: hostKeyFingerprint(m) ?? "none", now: HostKeys.fingerprint(wrong.shown))
+            detail = FailureMessage.changedKey(name: machineTitle, host: at?.host ?? m.host, was: hostKeyFingerprint(m) ?? "none", now: HostKeys.fingerprint(wrong.shown))
         }
         // On screen only: the log keeps to its own words.
         if diagnostics.isEmpty, [.other, .dropped, .droppedAtLogin].contains(what) { diagnostics = detail }
         hostKeyMismatch = what == .hostKeyChanged
-        lastFailure = (what, detail, network)
+        lastFailure = Failure(what: what, detail: detail, network: network, address: at, strangers: strangers)
         let ended = attempt
         attempt = nil
-        send(.dialFailed(gen, retryable: what.retryable, atLogin: what == .droppedAtLogin))
+        // One address was chosen and then failed: the others weren't given a chance.
+        let elsewhere = race?.hasOthers == true
+        if elsewhere { unlucky = race?.winner?.address }
+        send(.dialFailed(gen, retryable: what.retryable, atLogin: what == .droppedAtLogin, elsewhere: elsewhere))
         if what == .droppedAtLogin, link.state == .needsUser {
             lastFailure?.what = .hungUpAtLogin
             showLinkState()
@@ -987,7 +1036,7 @@ final class AppStore {
     private func connectionLost(gen: Int) {
         // While connecting, runConnect's catch owns the error.
         guard gen == generation, link.state != .dialing else { return }
-        lastFailure = (.dropped, nil, network)
+        lastFailure = Failure(what: .dropped, network: network)
         send(.linkLost(gen))
     }
 
@@ -1022,6 +1071,7 @@ final class AppStore {
         subscription = nil
         if let c = client { c.onDisconnect = nil; c.close() }
         client = nil
+        race = nil
     }
 
     func clearLiveState() {
