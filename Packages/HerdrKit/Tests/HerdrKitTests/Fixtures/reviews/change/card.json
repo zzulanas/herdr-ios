@@ -1,0 +1,41 @@
+{
+  "v": 1,
+  "id": "20261223-0800-checkout-totals-update-instantly-a1b2c3d4",
+  "kind": "change",
+  "title": "Checkout totals update instantly",
+  "summary": "Totals now change as you edit the cart.\nBefore, you had to reload the page.",
+  "blocks": [
+    {
+      "type": "compare",
+      "before": "before.png",
+      "after": "after.png",
+      "caption": "Cart page after adding a third notebook"
+    },
+    {
+      "type": "facts",
+      "items": [
+        [
+          "Tests",
+          "42 passed"
+        ],
+        [
+          "Files",
+          "6 changed"
+        ]
+      ]
+    },
+    {
+      "type": "text",
+      "md": "**Check:** discount codes on an empty cart.\n\n- The total is computed in `cart.ts`\n- Nothing changes on the server"
+    }
+  ],
+  "links": [
+    {
+      "title": "Draft PR",
+      "url": "https://example.com/pull/12"
+    }
+  ],
+  "ask": "OK to mark the PR ready?",
+  "terminal": "t18",
+  "created": 1798012800
+}

@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "id": "20261223-0830-list-or-grid-for-the-gallery-9a8b7c6d",
+  "kind": "question",
+  "title": "List or grid for the gallery?",
+  "summary": "Both layouts work and pass the tests.\nThe grid shows more pictures; the list leaves room for names.",
+  "blocks": [
+    {
+      "type": "image",
+      "src": "layouts.png",
+      "alt": "A: one picture per row with its name. B: two pictures per row, no names",
+      "caption": "A and B"
+    }
+  ],
+  "links": [],
+  "ask": "Which one should I finish, A or B?",
+  "terminal": "t4",
+  "created": 1798014600
+}
