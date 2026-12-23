@@ -4,11 +4,14 @@ import HerdrKit
 
 /// Settings → Notifications: permission, this phone's registration, and the
 /// notifier on the box (install with your APNs key, test, status).
+/// The setup sheet is presented by the Form this sits in: a modifier on a
+/// Section lands on each of its rows, and rows presenting one sheet together
+/// close it, and Settings, right away.
 struct NotificationSection: View {
     @Environment(AppStore.self) private var store
     @State private var push = Push.shared
     @State private var notifier: NotifierState = .unknown
-    @State private var showSetup = false
+    @Binding var showSetup: Bool
     @State private var testing = false
 
     enum NotifierState: Equatable { case unknown, notInstalled, noKey, stopped, running }
@@ -28,6 +31,7 @@ struct NotificationSection: View {
             }
             Button(notifier == .running ? "Reinstall on \(store.machineTitle)…" : "Set up on \(store.machineTitle)…") { showSetup = true }
                 .disabled(store.phase != .connected)
+                .onChange(of: showSetup) { _, open in if !open { Task { await refresh() } } }
             if notifier == .running {
                 Button { test() } label: {
                     HStack { Text("Send a test notification"); if testing { Spacer(); ProgressView() } }
@@ -43,7 +47,6 @@ struct NotificationSection: View {
             await push.refreshAuthorization()
             if store.phase == .connected { await push.upload(to: store); await refresh() }
         }
-        .sheet(isPresented: $showSetup, onDismiss: { Task { await refresh() } }) { NotifierSetup() }
     }
 
     private var permissionText: String {
@@ -101,7 +104,7 @@ struct NotificationSection: View {
 }
 
 /// Installs herdr-notify on the box with the person's APNs key.
-private struct NotifierSetup: View {
+struct NotifierSetup: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var keyID = ""

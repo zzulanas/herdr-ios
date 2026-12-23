@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage("terminalFontSize") private var fontSize = 13.0
     @State private var editing: MachineConfig?
     @State private var confirmForget: MachineConfig?
+    @State private var showNotifierSetup = false
 
     var body: some View {
         NavigationStack {
@@ -56,7 +57,7 @@ struct SettingsView: View {
                     Text("Only after \(m.host) was reinstalled. The next key it presents will be trusted and pinned.")
                 }
 
-                NotificationSection()
+                NotificationSection(showSetup: $showNotifierSetup)
 
                 Section("Appearance") {
                     Picker("Theme", selection: $appearance) {
@@ -104,6 +105,7 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() } }
             }
+            .sheet(isPresented: $showNotifierSetup) { NotifierSetup() }
             .sheet(item: $editing) { m in
                 NavigationStack {
                     ScrollView { MachineForm(machine: m).padding(16) }
