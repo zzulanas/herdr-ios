@@ -159,7 +159,7 @@ final class SetupTests: XCTestCase {
         let app = launchSettings()
         for port in ["11", "13"] {   // the first save makes the demo session a real one; the second replaces it
             XCTAssertTrue(app.staticTexts["Machines"].waitForExistence(timeout: 10), "Settings isn't open")
-            text(app, containing: "dev@").tap()   // the machine's row
+            app.buttons.matching(NSPredicate(format: "label CONTAINS 'dev@'")).firstMatch.tap()   // the machine's row
             XCTAssertTrue(field(app, "22").waitForExistence(timeout: 5))
             replace(field(app, "box.example.com or 100.64.0.10"), with: "127.0.0.1")
             replace(field(app, "22"), with: port)

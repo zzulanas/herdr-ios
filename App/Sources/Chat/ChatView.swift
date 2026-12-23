@@ -206,7 +206,7 @@ private struct Chip: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        if text.count > 60, !typeSize.isAccessibilitySize {
+        if text.count > (typeSize.isAccessibilitySize ? 20 : 60) {
             Button { withAnimation(.smooth(duration: 0.2)) { open.toggle() } } label: { label(lines: open ? nil : 2) }
                 .buttonStyle(.plain)
                 .accessibilityHint(open ? "Shows less" : "Shows all of it")

@@ -66,6 +66,9 @@ enum HC {
     static let dim = Color(uiColor: .herdr("dim"))
     static let ring = Color(uiColor: .herdr("ring"))
     static let accent = Color(uiColor: .herdr("accent"))
+    /// Under text the system writes in white (swipe actions), in both themes.
+    static let accentUnderWhite = Color(hex: Palette.light["accent"]!)
+    static let blockedUnderWhite = Color(hex: Palette.light["blocked"]!)
     static let accentFg = Color(uiColor: .herdr("accent_foreground"))
     static let working = Color(uiColor: .herdr("working"))
     static let blocked = Color(uiColor: .herdr("blocked"))
@@ -143,7 +146,7 @@ enum HM {
 extension View {
     /// The main button. The system writes on it in white, which can't be read on Graphite's pale accent.
     func herdrProminent() -> some View {
-        modifier(ProminentButton())
+        buttonStyle(ProminentButton())
     }
 
     /// For the label of a small glass button: with the button's own padding it's 44 pt to touch.
@@ -162,10 +165,17 @@ extension View {
     }
 }
 
-private struct ProminentButton: ViewModifier {
-    @Environment(\.isEnabled) private var enabled
-    func body(content: Content) -> some View {
-        content.buttonStyle(.glassProminent).foregroundStyle(enabled ? HC.accentFg : HC.muted)
+/// Colours the label itself: set around the button, the system style may put its white over it.
+private struct ProminentButton: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button(role: configuration.role, action: configuration.trigger) { Colored(content: configuration.label) }
+            .buttonStyle(.glassProminent)
+    }
+
+    private struct Colored<Content: View>: View {
+        var content: Content
+        @Environment(\.isEnabled) private var enabled
+        var body: some View { content.foregroundStyle(enabled ? HC.accentFg : HC.muted) }
     }
 }
 

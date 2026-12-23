@@ -387,6 +387,8 @@ private struct EmptyHome: View {
 /// moved the rows under your finger.
 struct ConnectionBanner: View {
     @Environment(AppStore.self) private var store
+    /// A tap shows a long message in full.
+    @State private var whole = false
     var body: some View {
         switch store.phase {
         case .connected:
@@ -410,7 +412,8 @@ struct ConnectionBanner: View {
         SideBySide {
             HStack(spacing: 10) {
                 Image(systemName: "bolt.horizontal.circle").foregroundStyle(HC.blocked).accessibilityHidden(true)
-                Text(msg).font(HF.ui(14, .medium)).foregroundStyle(HC.fg).lineLimit(6)      // in full in the connection log
+                Text(msg).font(HF.ui(14, .medium)).foregroundStyle(HC.fg).lineLimit(whole ? nil : 6)
+                    .onTapGesture { whole.toggle() }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button { store.reconnect() } label: { Text("Retry").touchLabel() }.buttonStyle(.glass).font(HF.ui(14, .semibold))

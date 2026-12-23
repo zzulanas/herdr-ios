@@ -31,9 +31,9 @@ struct SettingsView: View {
                             // Without the role when it asks first: that one takes the row away at once.
                             let asks = store.pushesOutlive(m)
                             Button("Remove", role: asks ? nil : .destructive) { if asks { confirmRemove = m } else { store.removeMachine(m.id) } }
-                                .tint(.red)
+                                .tint(HC.blockedUnderWhite)
                             if m.id != store.activeMachine?.id || store.phase != .connected {
-                                Button("Connect") { store.connect(to: m) }.tint(HC.accent)
+                                Button("Connect") { store.connect(to: m) }.tint(HC.accentUnderWhite)
                             }
                         }
                     }
