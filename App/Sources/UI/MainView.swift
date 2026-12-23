@@ -309,7 +309,7 @@ struct SpaceRowView: View {
             }
             Spacer(minLength: 6)
             StatusMark(attention: item.attention, compact: true)
-            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(HC.dim)
+            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(HC.dim).accessibilityHidden(true)
         }
         .padding(.vertical, 6)
         .frame(minHeight: 52)
@@ -400,7 +400,7 @@ struct ConnectionBanner: View {
     private func failed(_ msg: String) -> some View {
         SideBySide {
             HStack(spacing: 10) {
-                Image(systemName: "bolt.horizontal.circle").foregroundStyle(HC.blocked)
+                Image(systemName: "bolt.horizontal.circle").foregroundStyle(HC.blocked).accessibilityHidden(true)
                 Text(msg).font(HF.ui(14, .medium)).foregroundStyle(HC.fg)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

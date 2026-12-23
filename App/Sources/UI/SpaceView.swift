@@ -141,6 +141,7 @@ struct TabChipBar: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSel ? .isSelected : [])
     }
 
     private func glass(_ a: Attention, selected: Bool) -> Glass {
@@ -173,6 +174,8 @@ struct PaneCard: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(spoken(addr))       // not the whole preview
+                .accessibilityHint("Opens the terminal")
             } else if let mod = pane.mod {
                 HStack {
                     Image(systemName: "puzzlepiece.extension").foregroundStyle(HC.muted)
@@ -189,6 +192,18 @@ struct PaneCard: View {
         }
         .clipShape(.rect(cornerRadius: HM.cardRadius))
         .herdrCard()
+    }
+
+    private func spoken(_ addr: String) -> String {
+        let status = switch store.attention(of: addr) {
+        case .working: "Working"
+        case .blocked: "Needs you"
+        case .done: "Done"
+        case .idle: "Idle"
+        case .none: ""
+        }
+        return [store.displayName(of: addr), status, store.tildePath(store.terminals[addr]?.cwd ?? "", on: addr)]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     private func header(_ addr: String) -> some View {

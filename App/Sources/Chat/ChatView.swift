@@ -329,6 +329,7 @@ private struct ToolRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(ToolStyle.title(call.name)), \(call.summary)\(call.isError ? ", failed" : "")")
+            .accessibilityHint(open ? "Hides the details" : "Shows the details")
             if open {
                 if !call.detail.isEmpty { code(call.detail) }
                 if let out = call.output, !out.isEmpty { code(out, error: call.isError) }
@@ -538,6 +539,9 @@ private struct BlockedCard: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassEffect(.regular.tint(HC.blocked.opacity(0.12)), in: .rect(cornerRadius: 22))
+        // Read as one group, top to bottom: question, details, options, the way to the terminal.
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Question")
         .task(id: WatchKey(address: address, connected: store.phase == .connected, active: scenePhase == .active)) {
             card.restart()
             guard store.phase == .connected, scenePhase == .active else { return }
@@ -660,6 +664,7 @@ private struct BlockedCard: View {
         .background(HC.raised, in: .rect(cornerRadius: 12))
         .opacity(card.canAnswer || card.pendingKey == o.key ? 1 : 0.5)
         .disabled(!card.canAnswer)
+        .accessibilityLabel("\(o.key), \(o.label)\(o.detail.isEmpty ? "" : ", \(o.detail)")")
         .accessibilityIdentifier("dialog-option-\(o.key)")
     }
 

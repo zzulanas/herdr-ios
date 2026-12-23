@@ -84,7 +84,7 @@ struct MachineForm: View {
                     SideBySide(spacing: 8) {
                         fieldLabel("Password")
                         SecureField("Stored in the Keychain", text: $password)
-                            .font(HF.ui(15.5)).textContentType(.password)
+                            .font(HF.ui(15.5)).textContentType(.password).accessibilityLabel("Password")
                     }
                     .padding(.horizontal, 14).padding(.vertical, 6).frame(minHeight: HM.rowHeight)
                 }
@@ -194,7 +194,7 @@ struct MachineForm: View {
     }
 
     private func shareButton(_ key: String) -> some View {
-        ShareLink(item: key) { Image(systemName: "square.and.arrow.up").touchLabel() }
+        ShareLink(item: key) { Image(systemName: "square.and.arrow.up").touchLabel().accessibilityLabel("Share key") }
     }
 
     private func installLine(_ key: String) -> String {
@@ -239,6 +239,7 @@ struct MachineForm: View {
                 .keyboardType(keyboard)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .accessibilityLabel(label)
         }
         .padding(.horizontal, 14).padding(.vertical, 6)
         .frame(minHeight: HM.rowHeight)
@@ -247,6 +248,7 @@ struct MachineForm: View {
     private func fieldLabel(_ s: String, wide: Bool = false) -> some View {
         Text(s).font(HF.ui(15.5)).foregroundStyle(HC.muted)
             .frame(width: typeSize.isAccessibilitySize ? nil : wide ? wideLabelWidth : labelWidth, alignment: .leading)
+            .accessibilityHidden(true)          // the field says it
     }
 }
 

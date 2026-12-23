@@ -37,6 +37,7 @@ struct NewAgentSheet: View {
                             .font(HF.ui(15.5))
                             .lineLimit(3...8)
                             .focused($focus, equals: .task)
+                            .accessibilityLabel("Task, optional")
                             .padding(14)
                             .herdrCard()
                     }
@@ -143,7 +144,7 @@ struct NewAgentSheet: View {
                         }
                         Spacer()
                         if target == .space(s.id) {
-                            Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(HC.accent)
+                            Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(HC.accent).accessibilityHidden(true)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -151,6 +152,7 @@ struct NewAgentSheet: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(target == .space(s.id) ? .isSelected : [])
                 Rectangle().fill(HC.border).frame(height: HM.hairline).padding(.leading, 48)
             }
             Button { target = .newFolder; focus = .folder } label: {
@@ -159,7 +161,7 @@ struct NewAgentSheet: View {
                     Text("New space in a folder").font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg)
                     Spacer()
                     if target == .newFolder {
-                        Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(HC.accent)
+                        Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(HC.accent).accessibilityHidden(true)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -167,12 +169,14 @@ struct NewAgentSheet: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(target == .newFolder ? .isSelected : [])
             if target == .newFolder {
                 TextField("~/projects/my-app", text: $folder)
                     .font(HF.mono(14))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($focus, equals: .folder)
+                    .accessibilityLabel("Folder")
                     .padding(12)
                     .background(HC.canvas, in: .rect(cornerRadius: 8))
                     .padding(.horizontal, 14)

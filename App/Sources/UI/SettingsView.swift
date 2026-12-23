@@ -17,17 +17,16 @@ struct SettingsView: View {
             Form {
                 Section("Machines") {
                     ForEach(store.machines) { m in
-                        HStack(spacing: 12) {
-                            Image(systemName: "server.rack").foregroundStyle(HC.muted).frame(width: 22)
+                        Button { editing = m } label: { HStack(spacing: 12) {
+                            Image(systemName: "server.rack").foregroundStyle(HC.muted).frame(width: 22).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(m.label).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg)
                                 Text(verbatim: m.places).font(HF.mono(11.5)).foregroundStyle(HC.dim)
                             }
                             Spacer()
                             if m.id == store.activeMachine?.id { ConnectionDot(phase: store.phase) }
-                        }
-                        .contentShape(.rect)
-                        .onTapGesture { editing = m }
+                        }.contentShape(.rect) }
+                        .accessibilityHint("Edits the machine")
                         .swipeActions {
                             // Without the role when it asks first: that one takes the row away at once.
                             let asks = store.pushesOutlive(m)

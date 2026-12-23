@@ -119,6 +119,7 @@ private struct TerminalMenu: View {
         } label: {
             Image(systemName: "ellipsis")
         }
+        .accessibilityLabel("Terminal actions")
         .confirmationDialog("Kill \(store.displayName(of: address))?", isPresented: $confirmKill, titleVisibility: .visible) {
             Button("Kill", role: .destructive) {
                 Task {
@@ -366,8 +367,8 @@ struct KeyBar: View {
                 HStack(spacing: 6) {
                     key("esc", label: "Escape") { controller.send([0x1b]) }
                     key("tab", label: "Tab") { controller.send([0x09]) }
-                    toggle("ctrl", on: controller.ctrlLatched) { controller.ctrlLatched.toggle() }
-                    toggle("alt", on: controller.altLatched) { controller.altLatched.toggle() }
+                    toggle("ctrl", label: "Control", on: controller.ctrlLatched) { controller.ctrlLatched.toggle() }
+                    toggle("alt", label: "Alt", on: controller.altLatched) { controller.altLatched.toggle() }
                     symbol("arrow.left", label: "Left") { controller.arrow("D") }
                     symbol("arrow.up", label: "Up") { controller.arrow("A") }
                     symbol("arrow.down", label: "Down") { controller.arrow("B") }
@@ -398,7 +399,7 @@ struct KeyBar: View {
         .accessibilityLabel(label)
     }
 
-    private func toggle(_ t: String, on: Bool, _ action: @escaping () -> Void) -> some View {
+    private func toggle(_ t: String, label: String, on: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(t).font(HF.mono(14, on ? .bold : .medium)).frame(minWidth: 44, minHeight: 44).padding(.horizontal, 4)
         }
@@ -406,6 +407,7 @@ struct KeyBar: View {
         .foregroundStyle(on ? HC.accentFg : HC.fg)
         .contentShape(.rect(cornerRadius: 10))
         .glassEffect(on ? .regular.tint(HC.accent).interactive() : .regular.interactive(), in: .rect(cornerRadius: 10))
+        .accessibilityLabel(label)
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 

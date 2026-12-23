@@ -517,6 +517,7 @@ final class TerminalViewport: UIScrollView, UIScrollViewDelegate {
         let f = HF.terminalFonts(size: fontSize)
         term.setFonts(normal: f.normal, bold: f.bold, italic: f.italic, boldItalic: f.boldItalic)
         term.inputAccessoryView = nil
+        term.accessibilityLabel = "Terminal"      // SwiftTerm reads out its lines
         term.optionAsMetaKey = true
         term.allowMouseReporting = true
         term.keyboardAppearance = .default

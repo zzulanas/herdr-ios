@@ -93,6 +93,7 @@ struct SpaceBadge: View {
             .foregroundStyle(noColor ? HC.muted : .white)
             .frame(width: size, height: size)
             .background(noColor ? HC.selected : HC.badge(colorKey), in: .rect(cornerRadius: size * 5 / 18))
+            .accessibilityHidden(true)      // the name is always beside it
     }
 
     /// Stable color for a space when the desktop's shared.json assignment isn't known.
@@ -271,7 +272,14 @@ struct SectionLabel: View {
 struct ConnectionDot: View {
     var phase: ConnectionPhase
     var body: some View {
-        Circle().fill(color).frame(width: 7, height: 7)
+        Circle().fill(color).frame(width: 7, height: 7).accessibilityLabel(label)
+    }
+    private var label: String {
+        switch phase {
+        case .connected: "Connected"
+        case .connecting: "Connecting"
+        case .failed, .idle: "Not connected"
+        }
     }
     private var color: Color {
         switch phase {
