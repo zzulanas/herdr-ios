@@ -29,7 +29,7 @@ A native iPhone and iPad client for [herdr](https://herdr.dev). See which of you
   - a blocked agent's dialog becomes buttons.
 - **Terminal.** The real terminal (SwiftTerm), mirroring the desktop size by default with pinch-to-zoom. A "Fit to phone" toggle resizes it to the phone instead. A glass key bar adds esc, ctrl, arrows and ^C, and a compose box sends whole prompts.
 - **New agents.** Start Claude Code, Codex, a shell or any program from herdr's list, in an existing space or a new folder, with an optional first task.
-- **Notifications.** Get "OAuth needs you" (with the agent's question and options) or "Refactor finished", even when the app is closed; tap to open that agent. Your machine sends them straight to Apple, with no relay in between.
+- **Notifications.** Get "OAuth needs you" (with the agent's question and options) or "Refactor finished", even when the app is closed; tap to open that agent, on whichever of your machines it runs. Your machine sends them straight to Apple, with no relay in between.
 - **Mods.** Your own herdr mods run on the phone. A small JavaScriptCore host implements the `herdr`, `gpui-kit` and `gpui-base` APIs they use and draws their element trees in SwiftUI. Their `exec` calls run on the box.
 - **herdr's look.** It uses the Graphite and Paper themes, Geist and JetBrains Mono, and herdr's status marks, with iOS 26 Liquid Glass on the chrome only.
 
@@ -56,6 +56,10 @@ Setup needs a paid Apple Developer account:
    scripts/install-notifier.sh <ssh host> AuthKey_XXXXXXXXXX.p8 <team id> <bundle id>
    ```
 3. Open Herdr while connected and allow notifications. Settings → Notifications → Send a test.
+
+With several machines, a tapped notification switches to the one it came from. That needs notifier 2.0.0 or newer, and the app must have connected to that machine once; older notifiers don't say where they run, so their taps open on the machine you're connected to. Settings → Notifications shows the installed version and offers an update when the app has a newer one.
+
+Removing a machine while connected to it also takes your phone off its list. Otherwise its notifications continue until you delete the phone's file in `~/.config/herdr-ios/devices/` there.
 
 The key stays on your machine in `~/.config/herdr-ios`, readable only by you. Sub-agents and plain shells don't notify, and you can tune what does in `~/.config/herdr-ios/notify.json`:
 
@@ -121,14 +125,14 @@ Tests:
 - **Protocol and model:** `cd Packages/HerdrKit && swift test`.
 - **Notifier:** `python3 -m unittest discover -s NotifyTests`. It runs the script against a fake `hc` and a fake `curl`, so nothing is sent.
 - **UI:** run the `HerdrUITests` target against a real box in watch-only mode. Set `HERDR_DEBUG_KEY_PATH` and `HERDR_TEST_TERMINAL`.
-- **Demo data:** `HERDR_DEMO=1` launches with fake data, which is how these screenshots were made.
+- **Demo data:** `HERDR_DEMO=1` launches with fake data, which is how these screenshots were made. `HERDR_DEMO_MACHINES=1` adds a second machine.
 
 ## Status
 
 This is early. It's tested against herdr-core 0.1.14 on a real Linux machine. Known gaps:
 - Chat covers Claude Code only.
 - Replying straight from a notification (Yes/No) isn't built yet; tapping opens the agent.
-- Machines added inside herdr-core (`hc machine add`) aren't browsable yet.
+- Of machines added inside herdr-core (`hc machine add`), only the agents and terminals are listed, not their spaces.
 
 ## Credits
 
