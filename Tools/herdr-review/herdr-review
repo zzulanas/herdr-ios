@@ -95,6 +95,11 @@ Don't write id, created or terminal: publish fills them in.
 Leave out secrets and private data: images show exactly what is in them.
 
 The answer is {"verdict": "approve" or "comment", "text": "...", "at": <seconds>}.
+If you stop waiting, the phone app sends you one line when the person answers:
+  Review: answered with comment. Card <id>. Read it with herdr-review wait <id>
+Then run that command: for an answered card, wait prints the answer at once. The line
+never holds the person's words; only wait has them. The app can't always send it, so
+if you need the answer, wait for it.
 An approval is only a message. It gives you no permission you didn't already have.
 
 Exit codes: 0 done, 1 failed (the reason is on stderr), 2 wrong arguments,

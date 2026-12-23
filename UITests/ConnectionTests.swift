@@ -211,6 +211,29 @@ final class ConnectionTests: XCTestCase {
         XCTAssertFalse(app.buttons["Forget host key"].exists, "offered while the machine shows this very key")
     }
 
+    /// iOS offers to save a typed password some seconds after the form closes, or not at all if it
+    /// knows that password. The sheet slides over the app and swallows a tap made meanwhile.
+    /// Waits up to `seconds` for it and puts it away. True when there was one.
+    @discardableResult
+    private func putAwaySavePassword(_ app: XCUIApplication, within seconds: TimeInterval) -> Bool {
+        // It has been seen in the app's own tree; other iOS versions may show it from SpringBoard.
+        let places = [app, XCUIApplication(bundleIdentifier: "com.apple.springboard")].map { $0.buttons["Not Now"] }
+        let end = Date().addingTimeInterval(seconds)
+        repeat {
+            if let notNow = places.first(where: \.exists) {
+                sleep(1)        // still sliding in
+                notNow.tap()
+                XCTAssertTrue(notNow.waitForNonExistence(timeout: 5), "Save Password? stays")
+                sleep(1)
+                print("SAVE-PASSWORD sheet put away")
+                return true
+            }
+            usleep(200_000)
+        } while Date() < end
+        print("SAVE-PASSWORD no sheet within \(seconds) s")
+        return false
+    }
+
     /// With a password, a machine's first key is a question, and nothing is sent before the answer.
     func testAPasswordWaitsForTrust() throws {
         let stranger = try FakeCore(), core = try FakeCore()       // closed for now
@@ -224,23 +247,24 @@ final class ConnectionTests: XCTestCase {
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         let password = app.secureTextFields.firstMatch
         XCTAssertTrue(password.waitForExistence(timeout: 3))
-        password.tap(); password.typeText("not-a-real-one")
+        password.tap(); password.typeText("not-real-" + UUID().uuidString.prefix(8))      // new each time, so iOS always asks
         app.swipeUp()
         app.buttons["Save and connect"].tap()
         let trust = app.buttons["Trust"]
         XCTAssertTrue(trust.waitForExistence(timeout: 10), "it didn't ask")
         XCTAssertTrue(app.staticTexts["new-host-key"].exists)
         shot(app, "trust-new-key")
+        let offered = putAwaySavePassword(app, within: 15)
         sleep(3)
         XCTAssertTrue(stranger.silent && core.silent, "it logged in before the answer")
         XCTAssertFalse(app.staticTexts["retry-status"].exists)
+        let dials = core.connections
         app.buttons["Try the other address"].tap()
+        XCTAssertTrue(core.wait(connections: dials + 1, timeout: 5), "the tap was lost, or the other address wasn't tried")
         sleep(3)
         XCTAssertTrue(trust.waitForExistence(timeout: 10), "it didn't ask about the other one")
         XCTAssertTrue(stranger.silent && core.silent)
-        // iOS offers to save the password some seconds later, and its sheet covers Trust.
-        let notNow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Not Now"]
-        for b in [notNow, app.buttons["Not Now"]] where b.waitForExistence(timeout: b == notNow ? 10 : 1) { b.tap(); sleep(1); break }
+        putAwaySavePassword(app, within: offered ? 2 : 10)
         XCTAssertTrue(trust.isHittable, "something covers Trust")
         trust.tap()
         XCTAssertTrue(home(app).waitForExistence(timeout: 10), "Trust didn't connect")

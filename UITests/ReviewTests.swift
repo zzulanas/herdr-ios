@@ -78,7 +78,7 @@ final class ReviewTests: XCTestCase {
         sleep(1)
         saveShot(app, "review-change", in: self)
         XCTAssertTrue(text(app, "OK to mark the PR ready?").exists)
-        XCTAssertTrue(text(app, "Answer in the agent's terminal").exists)
+        XCTAssertTrue(app.buttons["Approve"].exists && app.buttons["Comment"].exists, "no way to answer")
         XCTAssertEqual(value(slider), "50 percent after")
         // Tap to swap, away from the line.
         slider.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.3)).tap()
@@ -106,10 +106,10 @@ final class ReviewTests: XCTestCase {
         XCTAssertTrue(link.waitForExistence(timeout: 5) && link.isHittable, "the link isn't in view")
         saveShot(app, "review-change-end", in: self)
 
-        app.buttons["Open agent"].tap()
-        XCTAssertTrue(app.buttons["Open agent"].waitForNonExistence(timeout: 5), "the agent didn't open")
+        app.buttons["review-terminal"].tap()
+        XCTAssertTrue(app.buttons["review-terminal"].waitForNonExistence(timeout: 5), "the agent didn't open")
         app.navigationBars.buttons["BackButton"].firstMatch.tap()        // on iPad the sidebar has a bar with buttons too
-        XCTAssertTrue(app.buttons["Open agent"].waitForExistence(timeout: 5), "Back doesn't return to the card")
+        XCTAssertTrue(app.buttons["review-terminal"].waitForExistence(timeout: 5), "Back doesn't return to the card")
     }
 
     func testReportCard() {
@@ -123,7 +123,7 @@ final class ReviewTests: XCTestCase {
         let app = launch("1", open: "review:question")
         XCTAssertTrue(text(app, "Its terminal isn't there any more").waitForExistence(timeout: 10))
         XCTAssertTrue(button(app, "A: one picture per row").waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Open agent"].exists)
+        XCTAssertFalse(app.buttons["review-terminal"].exists)
         saveShot(app, "review-question", in: self)
     }
 
@@ -188,7 +188,7 @@ final class ReviewTests: XCTestCase {
 
     func testAnAgentThatHasExited() {
         let app = launch("ended", open: "review:change")
-        XCTAssertTrue(app.buttons["Open terminal"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["review-terminal"].waitForExistence(timeout: 10))
         XCTAssertTrue(text(app, "The agent isn't running any more").exists)
         saveShot(app, "review-agent-ended", in: self)
     }
@@ -237,6 +237,245 @@ final class ReviewTests: XCTestCase {
         saveShot(app, "review-offline", in: self)
     }
 
+    // MARK: Answering
+
+    /// What reached the machine: each answer saved and message typed, in order.
+    private var log: URL { FileManager.default.temporaryDirectory.appendingPathComponent("answers.jsonl") }
+    private func reached(_ what: String) -> [String] {
+        let lines = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n")
+        return lines.compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: String])?[what] }
+    }
+    private func launchToAnswer(_ answer: String, reviews: String = "1", open: String = "review:change") -> XCUIApplication {
+        try? FileManager.default.removeItem(at: log)
+        let app = launch(reviews, open: open, env: ["HERDR_DEMO_ANSWER": answer, "HERDR_DEMO_ANSWER_LOG": log.path])
+        XCTAssertTrue(app.buttons["Approve"].waitForExistence(timeout: 10), "no Approve")
+        return app
+    }
+    private func write(_ comment: String, _ app: XCUIApplication) {
+        app.buttons["Comment"].tap()
+        let field = app.descendants(matching: .any).matching(identifier: "review-comment").firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "no comment field")
+        field.tap()
+        field.typeText(comment)
+    }
+
+    func testApprove() {
+        let app = launchToAnswer("")
+        saveShot(app, "answer-buttons", in: self)
+        // A tap on the bar reached a picture that had scrolled under it, and was lost.
+        XCTAssertLessThanOrEqual(app.scrollViews.firstMatch.frame.maxY, app.buttons["Approve"].frame.minY, "the card runs under the bar")
+        let shown = value(compare(app))
+        XCTAssertFalse(shown.isEmpty, "no picture under test")
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text(app, "The agent has been told").waitForExistence(timeout: 10))
+        XCTAssertEqual(value(compare(app)), shown, "the tap also swapped the picture")
+        XCTAssertFalse(app.buttons["Approve"].exists)
+        saveShot(app, "answer-approved", in: self)
+        XCTAssertEqual(reached("saved").count, 1)
+        XCTAssertTrue(reached("saved").first?.contains("\"approve\"") == true)
+        XCTAssertEqual(reached("typed").count, 1)
+        XCTAssertTrue(reached("typed").first?.hasPrefix("Review: answered with approve. Card ") == true, "\(reached("typed"))")
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["To review"].waitForExistence(timeout: 5))
+        XCTAssertFalse(button(app, "Checkout totals").exists, "an answered card still waits on Home")
+    }
+
+    func testADoubleTapAnswersOnce() {
+        let app = launchToAnswer("slow")
+        app.buttons["Approve"].doubleTap()
+        XCTAssertTrue(button(app, "Saving").waitForExistence(timeout: 2), "the tap shows nothing")
+        saveShot(app, "answer-saving", in: self)
+        XCTAssertTrue(text(app, "The agent has been told").waitForExistence(timeout: 15))
+        sleep(1)
+        XCTAssertEqual(reached("save").count, 1, "the second tap was sent too")
+        XCTAssertEqual(reached("saved").count, 1)
+        XCTAssertEqual(reached("typed").count, 1)
+    }
+
+    func testComment() {
+        let app = launchToAnswer("")
+        write("Wait for Monday, \"please\".", app)
+        saveShot(app, "answer-comment", in: self)
+        app.buttons["review-send"].tap()
+        XCTAssertTrue(text(app, "The agent has been told").waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, "to read your comment").exists)
+        saveShot(app, "answer-commented", in: self)
+        XCTAssertEqual(reached("typed").count, 1)
+        XCTAssertTrue(reached("typed").first?.hasPrefix("Review: answered with comment. Card ") == true, "\(reached("typed"))")
+        XCTAssertFalse(reached("typed").first?.contains("Monday") == true, "the comment was typed into the terminal")
+        XCTAssertTrue(reached("saved").first?.contains("Wait for Monday, ") == true)
+    }
+
+    func testAnsweredElsewhereFirst() {
+        let app = launchToAnswer("elsewhere")
+        write("Ship it", app)
+        app.buttons["review-send"].tap()
+        XCTAssertTrue(text(app, "so your comment wasn't saved or sent").waitForExistence(timeout: 10))
+        // Theirs under its label, then yours under its own: "Ship it" must not look like the answer that counts.
+        let inOrder = ["Commented", "The saved comment:", "Looks good, but wait for Monday.", "Your comment, not saved:", "Ship it"].map { text(app, $0) }
+        for e in inOrder { XCTAssertTrue(e.exists, "\(e) isn't shown") }
+        let tops = inOrder.map(\.frame.minY)
+        XCTAssertEqual(tops, tops.sorted(), "a text is under the wrong label")
+        saveShot(app, "answer-elsewhere", in: self)
+        XCTAssertFalse(app.buttons["Show the whole comment"].exists, "nothing is cut")
+        app.buttons["Copy your comment"].tap()
+        XCTAssertTrue(app.buttons["Copied your comment"].waitForExistence(timeout: 5))
+        XCTAssertEqual(reached("saved"), [])
+        XCTAssertEqual(reached("typed"), [])
+    }
+
+    func testApprovedButTheyCommentedFirst() {
+        let app = launchToAnswer("elsewhere")
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text(app, "so your approval wasn't saved or sent").waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, "Looks good, but wait for Monday.").exists, "their comment isn't shown")
+        XCTAssertTrue(text(app, "Commented").exists)
+        XCTAssertFalse(text(app, "Your comment").exists)
+        saveShot(app, "answer-elsewhere-commented", in: self)
+        XCTAssertEqual(reached("typed"), [])
+    }
+
+    /// It begins with "Looks good" and ends with "don't ship it".
+    func testALongCommentOpensWhole() {
+        let app = launchToAnswer("elsewhere-long")
+        app.buttons["Approve"].tap()
+        let all = app.buttons["Show the whole comment"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10), "it's cut, and there is no way to the rest")
+        saveShot(app, "answer-elsewhere-long", in: self)
+        let cut = text(app, "Looks good, and thank you").frame.height
+        XCTAssertGreaterThan(cut, 145, "it was squeezed to fewer than eight lines")
+        all.tap()
+        let whole = app.staticTexts["whole-comment"]
+        XCTAssertTrue(whole.waitForExistence(timeout: 5), "it didn't open")
+        sleep(1)
+        XCTAssertTrue(whole.label.hasSuffix("But don't ship it before Monday."))
+        XCTAssertGreaterThan(whole.frame.height, cut + 40, "it's cut here too")
+        XCTAssertLessThan(whole.frame.maxY, app.windows.firstMatch.frame.maxY, "its end isn't in view")
+        saveShot(app, "answer-whole-comment", in: self)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(whole.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(text(app, "Another answer was there first").exists)
+    }
+
+    private static let longComment = "Ship it" + String(repeating: ", but only after the release notes are done", count: 8)
+
+    /// A label holds the whole text however little of it is drawn, so this looks at heights.
+    func testTwoLongCommentsKeepTheirLines() {
+        let app = launchToAnswer("elsewhere-long")
+        write(Self.longComment, app)
+        app.buttons["review-send"].tap()
+        XCTAssertTrue(text(app, "Your comment, not saved:").waitForExistence(timeout: 10))
+        sleep(1)
+        saveShot(app, "answer-two-long-comments", in: self)
+        for s in ["Looks good, and thank you", "Ship it, but only"] {
+            XCTAssertGreaterThan(text(app, s).frame.height, 90, "\(s) was squeezed to fewer than five lines")
+        }
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == 'Show the whole comment'")).count, 2)
+    }
+
+    func testTheyApprovedButYouCommented() {
+        let app = launchToAnswer("elsewhere-approved")
+        write("Ship it on Monday", app)
+        app.buttons["review-send"].tap()
+        XCTAssertTrue(text(app, "so your comment wasn't saved or sent").waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, "Approved").exists)
+        XCTAssertTrue(text(app, "Your comment, not saved:").exists && text(app, "Ship it on Monday").exists, "your comment is lost")
+        XCTAssertFalse(text(app, "The saved comment:").exists, "they wrote none")
+        saveShot(app, "answer-elsewhere-approved", in: self)
+        XCTAssertEqual(reached("saved"), [])
+        XCTAssertEqual(reached("typed"), [])
+    }
+
+    func testBothApproved() {
+        let app = launchToAnswer("elsewhere-approved")
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text(app, "so your approval wasn't saved or sent").waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, "Approved").exists)
+        XCTAssertFalse(text(app, "comment:").exists || text(app, "not saved:").exists, "there is no comment to show")
+        saveShot(app, "answer-both-approved", in: self)
+        XCTAssertEqual(reached("saved"), [])
+        XCTAssertEqual(reached("typed"), [])
+    }
+
+    func testTheAgentIsGone() {
+        let app = launchToAnswer("", open: "review:question")
+        XCTAssertTrue(text(app, "so your answer is only saved").exists)
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text(app, "the agent hasn't been told yet").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Tell the agent"].exists)
+        saveShot(app, "answer-agent-gone", in: self)
+        XCTAssertEqual(reached("saved").count, 1)
+        XCTAssertEqual(reached("typed"), [])
+    }
+
+    func testAnotherAgentInTheSameTerminal() {
+        let app = launchToAnswer("later")
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text(app, "it may be another agent").waitForExistence(timeout: 10))
+        saveShot(app, "answer-another-agent", in: self)
+        XCTAssertEqual(reached("typed"), [])
+    }
+
+    func testAnAgentWithoutAStatusIsNotTold() {
+        let app = launchToAnswer("no-status")
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text(app, "a message could answer one").waitForExistence(timeout: 10))
+        saveShot(app, "answer-no-status", in: self)
+        XCTAssertEqual(reached("saved").count, 1)
+        XCTAssertEqual(reached("typed"), [])
+    }
+
+    func testTheAgentIsOnADialog() {
+        let app = launchToAnswer("dialog")
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text(app, "waiting on a choice").waitForExistence(timeout: 10))
+        saveShot(app, "answer-dialog", in: self)
+        sleep(3)
+        XCTAssertEqual(reached("typed").count, 1, "sent again by itself")
+        app.buttons["Tell the agent"].tap()
+        XCTAssertTrue(text(app, "The agent has been told").waitForExistence(timeout: 10))
+        XCTAssertEqual(reached("typed").count, 2)
+        XCTAssertEqual(reached("saved").count, 1)
+    }
+
+    func testNoReplyToTheMessage() {
+        let app = launchToAnswer("no-reply")
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text(app, "may or may not have been told").waitForExistence(timeout: 10))
+        saveShot(app, "answer-no-reply", in: self)
+        XCTAssertFalse(app.buttons["Tell the agent"].exists || app.buttons["Try again"].exists)
+        sleep(3)
+        XCTAssertEqual(reached("typed").count, 1)
+    }
+
+    func testNoReplyToTheSave() {
+        let app = launchToAnswer("save-no-reply")
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text(app, "This may not be saved").waitForExistence(timeout: 10))
+        saveShot(app, "answer-save-no-reply", in: self)
+        XCTAssertEqual(reached("typed"), [])
+        app.buttons["Try again"].tap()
+        XCTAssertTrue(text(app, "The agent has been told").waitForExistence(timeout: 10))
+        XCTAssertEqual(reached("saved").count, 1)
+        XCTAssertEqual(reached("typed").count, 1)
+    }
+
+    func testOfflineKeepsTheComment() {
+        let app = launchToAnswer("", reviews: "offline")
+        write("Wait", app)
+        XCTAssertTrue(text(app, "Your comment is kept").waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["review-send"].isEnabled)
+        saveShot(app, "answer-offline", in: self)
+        app.buttons["Close comment"].tap()
+        XCTAssertTrue(app.buttons["Approve"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Approve"].isEnabled)
+        app.buttons["Comment"].tap()
+        let field = app.descendants(matching: .any).matching(identifier: "review-comment").firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(value(field), "Wait")
+        XCTAssertEqual(reached("saved"), [])
+    }
+
     // MARK: Large text
 
     func testLargeText() {
@@ -249,6 +488,9 @@ final class ReviewTests: XCTestCase {
         app = launch("1", open: "review:change", args: large)
         XCTAssertTrue(text(app, "OK to mark the PR ready?").waitForExistence(timeout: 10))
         saveShot(app, "large-review-change", in: self)
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text(app, "The agent has been told").waitForExistence(timeout: 10))
+        saveShot(app, "large-answer-approved", in: self)
         app.swipeUp(); app.swipeUp(); sleep(1)
         saveShot(app, "large-review-change-end", in: self)
         app.terminate()
@@ -261,5 +503,45 @@ final class ReviewTests: XCTestCase {
         XCTAssertTrue(text(app, "This picture isn't on my-box any more").waitForExistence(timeout: 10))
         app.swipeUp(); sleep(1)
         saveShot(app, "large-review-missing", in: self)
+    }
+
+    /// What became of an answer is read on the phone only, so it has to fit at any text size.
+    private func expectLarge(_ answer: String, _ expected: String, _ shot: String, open: String = "review:change", comment: String? = nil,
+                             also: [String] = [], lines: Int = 1, button: String? = nil, line: UInt = #line) {
+        try? FileManager.default.removeItem(at: log)
+        let app = launch("1", open: open, args: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"],
+                         env: ["HERDR_DEMO_ANSWER": answer, "HERDR_DEMO_ANSWER_LOG": log.path])
+        XCTAssertTrue(app.buttons["Approve"].waitForExistence(timeout: 10), "no Approve", line: line)
+        if let comment { write(comment, app); app.buttons["review-send"].tap() } else { app.buttons["Approve"].tap() }
+        XCTAssertTrue(text(app, expected).waitForExistence(timeout: 10), "\(expected) isn't shown", line: line)
+        sleep(1)
+        saveShot(app, "large-answer-\(shot)", in: self)
+        let window = app.windows.firstMatch.frame, bar = app.navigationBars.firstMatch.frame
+        for s in [expected] + also {
+            let part = text(app, s).frame
+            XCTAssertGreaterThan(part.minY, bar.maxY, "\(s) runs off the top", line: line)
+            XCTAssertLessThan(part.maxY, window.maxY, "\(s) runs off the bottom", line: line)
+            if also.contains(s) { XCTAssertGreaterThan(part.height, CGFloat(lines) * 30, "\(s) was squeezed", line: line) }
+        }
+        if let button { XCTAssertTrue(app.buttons[button].isHittable, "\(button) can't be tapped", line: line) }
+        app.terminate()
+    }
+
+    func testLargeTextWhenTheAgentWasNotTold() {
+        expectLarge("", "the agent hasn't been told yet", "agent-gone", open: "review:question")
+        expectLarge("later", "it may be another agent", "another-agent", button: "Tell the agent")
+        expectLarge("no-status", "a message could answer one", "no-status")
+        expectLarge("dialog", "waiting on a choice", "dialog", button: "Tell the agent")
+    }
+
+    func testLargeTextWhenAnAnswerIsUnsure() {
+        expectLarge("elsewhere", "Another answer was there first", "elsewhere", comment: "Ship it, but only after the release notes are done.",
+                    also: ["Looks good, but wait for Monday.", "Your comment, not saved:", "Ship it, but only"], button: "review-terminal")
+        expectLarge("elsewhere-long", "Another answer was there first", "elsewhere-long", also: ["Looks good, and thank you"], lines: 3, button: "Show the whole comment")
+        expectLarge("elsewhere-long", "Another answer was there first", "two-long-comments", comment: Self.longComment,
+                    also: ["Looks good, and thank you", "Ship it, but only"], lines: 2, button: "review-terminal")
+        expectLarge("no-reply", "may or may not have been told", "no-reply")
+        expectLarge("save-no-reply", "This may not be saved", "save-no-reply", button: "Try again")
+        expectLarge("", "to read your comment", "commented", comment: "Wait for Monday")
     }
 }

@@ -8,6 +8,11 @@ import HerdrKit
 /// HERDR_DEMO_REVIEWS picks what there is: "1" (three cards), "many" (six, one answered), "long" (60), "styles" (a thousand changes of style in each card's text), "ended" (the first card's agent has exited),
 /// "answered" (three, all answered), "empty", "newer" (an index for a newer app), "slow", "offline", "unloaded" (offline, nothing
 /// saved), or what's wrong with every card: "cut", "missing", "deleted", "unreadable". Unset: no index.
+///
+/// HERDR_DEMO_ANSWER picks how answering goes: "elsewhere" (another phone is a moment faster, with a comment), "elsewhere-long" (a comment that turns around at its end), "elsewhere-approved" (with an approval), "dialog" (the core
+/// refuses the first message: the agent has a dialog up), "no-reply" (to the message), "save-no-reply" (to the first
+/// save, which did work), "later" (another agent runs in the terminal now), "no-status" (the agent reports none), "slow". Unset: it works.
+/// HERDR_DEMO_ANSWER_LOG: a file on the Mac that gets a line of JSON for each call to save an answer, answer saved and message typed.
 enum DemoReviews {
     private static let mode = ProcessInfo.processInfo.environment["HERDR_DEMO_REVIEWS"] ?? ""
     static let reachable = mode != "unloaded"
@@ -51,7 +56,7 @@ enum DemoReviews {
         if mode.isEmpty { return .null }
         return ["v": .number(mode == "newer" ? 2 : 1), "cards": .array(mocks.map { mock in
             var entry = json(mock).filter { ["id", "title", "kind", "terminal", "created"].contains($0.key) }
-            entry["state"] = .string(mock.answered ? "answered" : "waiting")
+            entry["state"] = .string(mock.answered || answered.contains(entry["id"]?.string ?? "") ? "answered" : "waiting")
             return .object(entry)
         })]
     }
@@ -83,6 +88,73 @@ enum DemoReviews {
         if mode == "missing" { return nil }
         let data = try? Data(contentsOf: fixtures.appending(path: "\(mock.folder)/\(parts[7])"))
         return mode == "cut" ? data.map { Data($0.prefix($0.count / 2)) } : data
+    }
+
+    // MARK: Answers
+
+    private static let answering = ProcessInfo.processInfo.environment["HERDR_DEMO_ANSWER"] ?? ""
+    private static var answered: Set<String> = []
+    /// The `answer.json` files, by card.
+    private static var saved: [String: Data] = [:]
+    private static var calls = 0, messages = 0
+
+    static func markAnswered(_ card: String) { answered.insert(card) }
+
+    /// The machine's side of saving and reading an answer, and of asking when a program started.
+    @MainActor static func run(_ argv: [String], input: Data?) async throws -> ExecResult {
+        guard argv.count > 4 else {
+            try await Task.sleep(for: .milliseconds(100))
+            // An hour ago, before any mock card; or a minute from now.
+            return printed(String(Int(started.timeIntervalSince1970) + (answering == "later" ? 60 : -3600)))
+        }
+        let card = argv[4]
+        guard let input else { return there(card) ?? json(["k": "none"]) }
+        calls += 1
+        log("save", String(decoding: input, as: UTF8.self))
+        if answering.hasPrefix("elsewhere"), answering != "elsewhere-approved" {
+            let long = "Looks good, and thank you for the pictures. " + String(repeating: "The totals are right on the cart page and in the summary. ", count: 8) + "But don't ship it before Monday."
+            let text = answering == "elsewhere-long" ? long : "Looks good, but wait for Monday."
+            saved[card] = Data(#"{"verdict": "comment", "text": "\#(text)", "at": \#(Int(started.timeIntervalSince1970) - 120)}"#.utf8)
+        }
+        if answering == "elsewhere-approved" { saved[card] = Data(#"{"verdict": "approve", "text": "", "at": \#(Int(started.timeIntervalSince1970) - 120)}"#.utf8) }
+        let earlier = there(card)
+        if earlier == nil {
+            saved[card] = input
+            log("saved", String(decoding: input, as: UTF8.self))
+        }
+        try await Task.sleep(for: .milliseconds(answering == "slow" ? 3000 : 400))
+        if answering == "save-no-reply", calls == 1 { throw HerdrError(kind: "timeout", message: "no answer") }
+        return earlier ?? json(["k": "saved"])
+    }
+
+    private static func there(_ card: String) -> ExecResult? {
+        saved[card].map { json(["k": "there", "answer": .string(String(decoding: $0, as: UTF8.self))]) }
+    }
+    private static func json(_ value: JSONValue) -> ExecResult { printed(value.jsonString) }
+    private static func printed(_ s: String) -> ExecResult { ExecResult(code: 0, stdout: Data(s.utf8), stderr: Data(), timedOut: false) }
+
+    /// `terminal.get`: a demo terminal, with the program in front of it.
+    static func terminal(_ address: String, in terminals: [String: TerminalRecord]) throws -> TerminalRecord {
+        guard var raw = terminals[address]?.raw else { throw HerdrError(kind: "not_found", message: "no terminal \(address)") }
+        raw["foreground"]["pid"] = 4242
+        if answering == "no-status" { raw["status"] = .null }
+        return TerminalRecord(raw: raw)
+    }
+
+    /// Called for each message on its way to an agent; throws if it doesn't arrive.
+    @MainActor static func told(_ address: String, _ message: String) async throws {
+        messages += 1
+        log("typed", message)
+        try await Task.sleep(for: .milliseconds(300))
+        if answering == "dialog", messages == 1 { throw HerdrError(kind: "blocked", message: "the program is waiting on a dialog") }
+        if answering == "no-reply" { throw HerdrError(kind: "timeout", message: "no answer") }
+    }
+
+    private static func log(_ what: String, _ text: String) {
+        guard let path = ProcessInfo.processInfo.environment["HERDR_DEMO_ANSWER_LOG"] else { return }
+        let line = JSONValue.object([what: .string(text)]).jsonString + "\n"
+        let old = (try? Data(contentsOf: URL(fileURLWithPath: path))) ?? Data()
+        try? (old + Data(line.utf8)).write(to: URL(fileURLWithPath: path))
     }
 }
 #endif

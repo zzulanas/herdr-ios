@@ -579,11 +579,15 @@ final class AppStore {
         try await writeDoc { v in try HerdrKit.Layout.renameSpace(v, space: spaceID, to: name) }
     }
 
-    func send(_ address: String, text: String) async throws {
+    /// The core holds a message back while someone types at that terminal, with no limit, and types it
+    /// later even if this call has ended by then.
+    /// - Returns: whether the agent went to work within a few seconds; nil if it doesn't report that.
+    @discardableResult
+    func send(_ address: String, text: String, timeout: TimeInterval = 15) async throws -> Bool? {
         #if DEBUG
-        if Self.isDemo { try await demoSend(address, text: text); return }
+        if Self.isDemo { try await demoSend(address, text: text); return true }
         #endif
-        _ = try await connectedClient().call("terminal.send", ["terminal": .string(address), "text": .string(text)], timeout: 15)
+        return try await connectedClient().call("terminal.send", ["terminal": .string(address), "text": .string(text)], timeout: timeout)["started"].bool
     }
 
     func draft(for address: String) -> String { pending.draft(at: place(address)) ?? "" }
@@ -681,6 +685,10 @@ final class AppStore {
         if Self.isDemo, let r = demoExec(argv) { return r }
         #endif
         return try await connectedClient().exec(argv: argv, cwd: cwd, on: on, timeout: timeout, input: input)
+    }
+    func docGet(_ name: String) async throws -> LayoutDoc { try await connectedClient().docGet(name) }
+    func docSet(_ name: String, value: JSONValue, version: UInt64) async throws {
+        _ = try await connectedClient().docSet(name, value: value, version: version)
     }
     func call(_ method: String, _ params: JSONValue) async throws -> JSONValue {
         #if DEBUG

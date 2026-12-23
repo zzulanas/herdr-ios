@@ -17,6 +17,11 @@ final class ReviewStore {
     /// The last read of the index failed, and why.
     private(set) var failure: String?
 
+    /// This phone's answers and unsent comments.
+    var replies = ReviewReplies() { didSet { if replies != oldValue { saveReplies() } } }
+    /// What `answer.json` was found to hold, whoever wrote it. Nil inside: this version can't read it.
+    var answers: [ReviewLoader.Place: ReviewAnswer?] = [:]
+
     @ObservationIgnored weak var app: AppStore?
     @ObservationIgnored private let loader: ReviewLoader
     @ObservationIgnored private let pictures = NSCache<NSString, UIImage>()
@@ -37,6 +42,7 @@ final class ReviewStore {
         #endif
         loader = ReviewLoader(cache: ReviewCache(root: folder))
         pictures.totalCostLimit = 96 * 1024 * 1024
+        loadReplies()
     }
 
     // MARK: The index
@@ -154,7 +160,11 @@ final class ReviewStore {
         open.remove(place)
         var unlisted = false
         if case .index(let index) = lists[place.core] { unlisted = !index.cards.contains { $0.id == place.card } }
-        if gone || unlisted { Task { await loader.forget(place) } }
+        if gone || unlisted {
+            answers[place] = nil
+            replies.forget(place)
+            Task { await loader.forget(place) }
+        }
     }
 
     /// Call once a machine was removed, or another core answers for it: that core's cards and
@@ -162,6 +172,8 @@ final class ReviewStore {
     func forget(core: String?) {
         guard let core, app?.machines.contains(where: { $0.lastCore == core }) != true else { return }
         lists[core] = nil
+        answers = answers.filter { $0.key.core != core }
+        replies.forget(core: core)
         pictures.removeAllObjects()
         Task { await loader.forget(core: core) }
     }
