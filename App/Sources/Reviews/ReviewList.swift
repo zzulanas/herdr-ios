@@ -165,12 +165,13 @@ struct ReviewList: View {
         case .unreadable(let why):
             ReviewMessage(symbol: "exclamationmark.triangle", title: "This version can't read these reviews", text: why)
         case nil:
-            if let why = store.reviews.failure {
-                ReviewMessage(symbol: "exclamationmark.triangle", title: "Couldn't load the reviews", text: why, action: ("Try again", { store.reviews.refresh() }))
-            } else if store.phase == .connected {
-                ReviewMessage(title: "Loading the reviews…")
-            } else {
+            // First: a read cut off by a lost connection failed too, and trying again needs a connection.
+            if store.phase != .connected {
                 ReviewMessage(symbol: "bolt.horizontal.circle", title: "Not connected", text: "The reviews load when \(store.machineTitle) is connected.")
+            } else if let why = store.reviews.failure {
+                ReviewMessage(symbol: "exclamationmark.triangle", title: "Couldn't load the reviews", text: why, action: ("Try again", { store.reviews.refresh() }))
+            } else {
+                ReviewMessage(title: "Loading the reviews…")
             }
         }
     }
