@@ -225,7 +225,7 @@ final class MachineIdentityTests: XCTestCase {
         app.staticTexts["other-box"].swipeLeft()
         app.buttons["Connect"].tap()
         app.navigationBars.buttons["Done"].tap()
-        XCTAssertTrue(text("The box that other-box was before keeps sending notifications").waitForExistence(timeout: 8), "it didn't say")
+        XCTAssertTrue(text("If other-box was a different machine before, that one keeps sending notifications").waitForExistence(timeout: 8), "it didn't say")
         shot("box-replaced")
     }
 

@@ -248,7 +248,7 @@ final class AppStore {
             machines[i].answered(by: core)
             if let left {
                 Push.shared.forget(core: left)
-                toast("Notifications stay on", body: "The box that \(m.label.isEmpty ? m.host : m.label) was before keeps sending notifications until you turn them off there.",
+                toast("A different herdr-core answered", body: "If \(m.label.isEmpty ? m.host : m.label) was a different machine before, that one keeps sending notifications until you turn them off there.",
                       level: "warning", address: nil, duration: 10)
             }
         }

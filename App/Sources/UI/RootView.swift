@@ -110,7 +110,7 @@ private struct ToastCapsule: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(toast.title).font(HF.ui(14.5, .semibold)).foregroundStyle(HC.fg).lineLimit(1)
                 if let body = toast.body, !body.isEmpty {
-                    Text(body).font(HF.ui(12.5)).foregroundStyle(HC.muted).lineLimit(2)
+                    Text(body).font(HF.ui(12.5)).foregroundStyle(HC.muted).lineLimit(toast.level == "warning" ? 4 : 2)     // a warning says what to do, at its end
                 }
             }
             Spacer(minLength: 0)
