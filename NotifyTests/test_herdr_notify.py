@@ -659,6 +659,34 @@ class Payload(Box):
         with open(os.path.join(self.box, "hc.log")) as f:
             self.assertNotIn('"read"', f.read())
 
+    def test_detail_off_never_uses_the_title_as_a_name(self):
+        """In nothing that is sent or logged, on the first try or a retry."""
+        self.write("notify.json", {"detail": False})
+        self.apple(**{"sandbox__" + PHONE: [[503, None], [200, None]]})
+        places = {"t1": ("webapp / 2", "webapp"), "t2": (None, "Agent"), "t3": (" / 2", "Agent"), "t4": ("webapp / Checkout", "Checkout")}
+        self.start()
+        self.connect(*(agent(a, "working", title="Secret plan", labels={"where": w} if w else {}) for a, (w, _) in places.items()))
+        expected = []
+        for word, says in (("blocked", "needs you"), ("idle", "finished")):
+            for a, (_, name) in places.items():
+                self.event(a, "title", {"title": "Secret plan, step 2"})
+                self.says(a, word)
+                expected.append((a, f"{name} {says}"))
+                self.arrives(*expected)
+                self.heard(a, word)
+        self.assertEqual([r["code"] for r in self.requests()].count(503), 1)
+        subtitles = {r["payload"]["herdr"]["t"]: r["payload"]["aps"]["alert"].get("subtitle") for r in self.requests()}
+        self.assertEqual(subtitles, {"t1": None, "t2": None, "t3": None, "t4": "webapp"})
+        self.assertNotIn("Secret", json.dumps(self.requests()))
+        for path in (os.path.join(self.box, "log"), os.path.join(self.dir, "notify-state.json")):
+            with open(path, encoding="utf-8") as f:
+                self.assertNotIn("Secret", f.read())
+
+    def test_with_detail_the_title_still_names_an_unnamed_tab(self):
+        m = load_script(self.home)
+        self.assertEqual(m.label(agent("t1", name="2", title="Fix login")), ("Fix login", "webapp"))
+        self.assertEqual(m.label(agent("t1", title="Fix login", labels={})), ("Fix login", None))
+
     def test_never_over_apples_size_limit(self):
         m = load_script(self.home)
         screen = fixture("bash-short-80").replace("touch build.log", "\n ".join(["😀" * 300] * 5)).replace("4. No", "4. " + "😀" * 300)

@@ -228,14 +228,19 @@ def hc_json(*args, timeout=8):
     return value if isinstance(value, dict) else None
 
 
-def label(rec):
-    """("Tab name", "space") from herdr's `where` label, else the title."""
+def label(rec, detail=True):
+    """("Tab name", "space") from herdr's `where` label, else the title. Without `detail`,
+    the space or "Agent" instead: a title is the agent's own text about its task."""
     where = (rec.get("labels") or {}).get("where") or ""
     if " / " in where:
         space, tab = where.split(" / ", 1)
         if not tab.isdigit():
             return tab, space
+        if not detail:
+            return space.strip() or "Agent", None
         return (rec.get("title") or tab), space
+    if not detail:
+        return "Agent", None
     return (rec.get("title") or rec.get("address") or "Agent"), None
 
 
@@ -499,13 +504,14 @@ def dialog_text(d):
 
 
 def make_payload(kind, rec, core, cfg):
-    title, space = label(rec)
+    detail = cfg.get("detail", True)
+    title, space = label(rec, detail)
     if kind == "blocked":
         head, level = f"{cut(title, 100)} needs you", "time-sensitive"
-        body = dialog_text(read_dialog(read_screen(rec["address"]))) if cfg.get("detail", True) else PLAIN
+        body = dialog_text(read_dialog(read_screen(rec["address"]))) if detail else PLAIN
     else:
         head, level = f"{cut(title, 100)} finished", "active"
-        body = cut(rec.get("title") or "", 200) if cfg.get("detail", True) else ""
+        body = cut(rec.get("title") or "", 200) if detail else ""
         body = body or "Ready for you"
     alert = {"title": head, "body": body}
     if space:
