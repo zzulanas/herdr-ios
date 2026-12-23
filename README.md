@@ -57,7 +57,15 @@ Setup needs a paid Apple Developer account:
    ```
 3. Open Herdr while connected and allow notifications. Settings → Notifications → Send a test.
 
-The key stays on your machine in `~/.config/herdr-ios`, readable only by you. Sub-agents and plain shells don't notify, and you can tune what does in `~/.config/herdr-ios/notify.json` (`{"on": ["blocked", "done"]}`).
+The key stays on your machine in `~/.config/herdr-ios`, readable only by you. Sub-agents and plain shells don't notify, and you can tune what does in `~/.config/herdr-ios/notify.json`:
+
+```json
+{"on": ["blocked", "done"], "subagents": false, "detail": true}
+```
+
+A "needs you" push shows the question, a few lines of what is being approved, and the options, so anyone near your phone can read them. Set `"detail": false` to leave out what the agent's screen and title say. Restart the service after a change: `systemctl --user restart herdr-notify`.
+
+Changes made while the notifier or `hc events` restarts are pushed when it's back. Failed pushes are tried again for about five minutes, as long as the agent still needs you.
 
 ## Build and run
 
@@ -105,11 +113,13 @@ App/Sources
   UI                  SwiftUI screens, theme, terminal (SwiftTerm)
   Chat                transcript reader and Chat view
   Mods                JavaScriptCore mod host and SwiftUI renderer
+NotifyTests/          tests for the notifier script
 scripts/              mod bundling and a headless mod test
 ```
 
 Tests:
 - **Protocol and model:** `cd Packages/HerdrKit && swift test`.
+- **Notifier:** `python3 -m unittest discover -s NotifyTests`. It runs the script against a fake `hc` and a fake `curl`, so nothing is sent.
 - **UI:** run the `HerdrUITests` target against a real box in watch-only mode. Set `HERDR_DEBUG_KEY_PATH` and `HERDR_TEST_TERMINAL`.
 - **Demo data:** `HERDR_DEMO=1` launches with fake data, which is how these screenshots were made.
 
