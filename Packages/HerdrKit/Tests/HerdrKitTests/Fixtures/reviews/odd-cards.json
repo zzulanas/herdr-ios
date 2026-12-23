@@ -101,6 +101,19 @@
    }
   },
   {
+   "why": "a byte order mark before a text is dropped, one of them",
+   "change": {
+    "title": "\ufeffTitle",
+    "terminal": "\ufefft9",
+    "summary": "\ufeff\ufeffx"
+   },
+   "reads_as": {
+    "title": "Title",
+    "terminal": "t9",
+    "summary": "\\u{FEFF}x"
+   }
+  },
+  {
    "why": "right-to-left text is fine",
    "change": {
     "title": "\u0645\u0631\u062d\u0628\u0627 \u05e9\u05dc\u05d5\u05dd"

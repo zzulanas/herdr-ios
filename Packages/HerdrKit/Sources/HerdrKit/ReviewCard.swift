@@ -135,11 +135,12 @@ extension ReviewCard.Block {
 
 extension ReviewCard.Link {
     /// The host of a link that may be opened, or nil. Plain https only: no login,
-    /// no characters that need escaping (`URL` would rewrite them), nothing that makes the host look like another.
+    /// no characters that need escaping and one "#" at most (`URL` would rewrite them), nothing that makes the host look like another.
     public static func host(of url: String) -> String? {
         let punctuation = Set("-._~:/?#@!$&'()*+,;=%".utf8)
         guard url.utf8.count <= ReviewLimits.url, url.hasPrefix("https://"),
               url.utf8.allSatisfy({ ReviewField.isAlphanumeric($0) || punctuation.contains($0) }),
+              url.utf8.count(where: { $0 == UInt8(ascii: "#") }) <= 1,
               url.split(separator: "%", omittingEmptySubsequences: false).dropFirst().allSatisfy({
                   $0.count >= 2 && $0.prefix(2).allSatisfy(\.isHexDigit)
               }) else { return nil }

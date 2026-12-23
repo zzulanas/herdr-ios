@@ -90,7 +90,7 @@ herdr-review wait "$id" --timeout 100    # prints {"verdict": "approve" | "comme
 
 - **Where cards are:** in `~/.local/share/herdr/reviews/<id>`, readable only by you. The core's `herdr-reviews` document lists the newest 100, so apps hear about a new card at once.
 - **What is refused:** anything but plain image files from the card's own folder, links that aren't https, and cards over the size limits. Invisible and text-reordering characters are written out, such as `\u{202E}`.
-- **How long they stay:** until answered, then 30 days.
+- **How long they stay:** until answered, then 30 days. A card that isn't on the list any more goes 30 days after it was published.
 - **An approval is only a message.** Nothing is merged or deployed by it.
 
 ## Build and run

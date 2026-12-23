@@ -19,6 +19,7 @@ import random
 import re
 import secrets
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -39,8 +40,10 @@ IMAGES, BLOCKS, FACTS, LINKS = 12, 30, 20, 10
 TITLE, SUMMARY, SUMMARY_LINES, ASK, CAPTION = 120, 400, 4, 300, 200
 MARKDOWN, FACT_LABEL, FACT_VALUE, LINK_TITLE, URL, ANSWER = 4000, 60, 200, 100, 1000, 4000
 
+UNFINISHED = ".new-"  # before the id, while a card is being written
+MARKER = "published.json"  # in each folder this tool made: the card's id and its core's
 LISTED = 100          # cards kept in the index
-KEEP_DAYS = 30        # an answered card's folder is deleted this long after the answer
+KEEP_DAYS = 30        # a folder is deleted this long after the answer, or after publishing if it isn't listed
 THUMB_PIXELS = 640
 THUMB_FROM = 100 * KB  # a smaller image is its own thumbnail
 IMAGE_TYPES = ("png", "jpg", "jpeg", "gif", "webp", "heic")
@@ -48,7 +51,7 @@ IMAGE_TYPES = ("png", "jpg", "jpeg", "gif", "webp", "heic")
 CARD_ID = re.compile(r"(?!-)[a-z0-9-]{1,100}")
 IMAGE_NAME = re.compile(r"(?![.-])(?=.{1,100}\Z)[A-Za-z0-9._-]*\.(?i:%s)" % "|".join(IMAGE_TYPES), re.ASCII)
 TERMINAL = re.compile(r"[A-Za-z0-9._/-]{1,64}")
-LINK = re.compile(r"https://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]{1,5})?(?:[/?#](?:[A-Za-z0-9._~:/?#@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*)?")
+LINK = re.compile(r"https://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]{1,5})?(?:[/?](?:[A-Za-z0-9._~:/?@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*)?(?:#(?:[A-Za-z0-9._~:/?@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*)?")
 
 HELP = """\
 A review card shows a person finished work on their phone: a title, a few lines,
@@ -315,6 +318,17 @@ def some(**fields):
     return {k: v for k, v in fields.items() if v is not None}
 
 
+def without_marks(value):
+    """Text without a byte order mark before it: Swift's JSON reader drops one too."""
+    if isinstance(value, str):
+        return value[1:] if value.startswith("\ufeff") else value
+    if isinstance(value, list):
+        return [without_marks(v) for v in value]
+    if isinstance(value, dict):
+        return {k: without_marks(v) for k, v in value.items()}
+    return value
+
+
 def parse(data, name):
     def reject(word):
         raise ValueError(word)
@@ -325,7 +339,7 @@ def parse(data, name):
             raise Problem("%s: the same field is there twice" % name)
         return o
     try:
-        value = json.loads(data.decode("utf-8-sig"), parse_constant=reject, object_pairs_hook=pairs)
+        value = without_marks(json.loads(data.decode("utf-8-sig"), parse_constant=reject, object_pairs_hook=pairs))
     except (ValueError, RecursionError) as e:
         error = Problem("%s: not valid JSON" % name)
         error.detail = str(e)
@@ -440,6 +454,31 @@ def call(method, **params):
         raise Problem("the herdr core refused %s: %s" % (method, error.get("message", "no reason given")))
     said = done.stderr.decode("utf-8", "replace").strip().splitlines()
     raise NoReply("the herdr core didn't answer" + (": " + said[-1] if said else ""))
+
+
+def core_id():
+    return (call("server.status").get("core") or {}).get("id")
+
+
+def own_terminal(core):
+    """This terminal's address, if it is one of `core`'s: on another core the same name is
+    someone else's terminal, and the answer would go there."""
+    terminal, path = os.environ.get("HC_TERMINAL_ID"), os.environ.get("HC_TERMINAL_SOCKET")
+    if not terminal or not TERMINAL.fullmatch(terminal):
+        note("this isn't a herdr terminal, so the answer can't be sent to you. Use `herdr-review wait <id>`.")
+        return None
+    theirs = None
+    # Straight to the socket: `hc` would start a core if none is there.
+    with contextlib.suppress(OSError, ValueError, AttributeError), socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(5)
+        s.connect(path or "")
+        s.sendall(b'{"jsonrpc":"2.0","id":1,"method":"server.status","params":{}}\n')
+        theirs = json.loads(s.makefile("rb").readline())["result"]["core"]["id"]
+    if core and theirs == core:
+        return terminal
+    note("this terminal isn't on the herdr core the card goes to, so the answer can't be sent to you. "
+         "Check HC_SESSION and HC_SOCKET, or use `herdr-review wait <id>`.")
+    return None
 
 
 def change_index(change, tries=40):
@@ -589,24 +628,48 @@ def saved_answer(card_id):
     return None if data is None else read_answer(data)
 
 
-def delete_expired():
-    """Cards answered more than KEEP_DAYS ago, and what an interrupted publish left behind."""
+def publisher(folder):
+    """The id of the core a folder was published to; None if this tool didn't make the folder."""
+    try:
+        fd = open_folder(folder)
+        try:
+            marker = parse(read_file(fd, MARKER, CARD_BYTES), MARKER)
+        finally:
+            os.close(fd)
+    except Problem:
+        return None
+    core = marker.get("core")
+    return core if isinstance(core, str) and core and marker.get("id") == folder.name.replace(UNFINISHED, "", 1) else None
+
+
+def delete_expired(core):
+    """Of the folders published to this core: cards answered more than KEEP_DAYS ago, cards that
+    old that aren't listed (a publish was interrupted, or newer ones took their place), and
+    unfinished ones after a day. A publish takes minutes at most."""
     now, expired = time.time(), []
+    listed = {entry_id(e) for e in raw_index(call("doc.get", name=DOC).get("value"))}
     for folder in reviews_dir().iterdir():
         with contextlib.suppress(Problem, OSError):
-            if folder.is_symlink() or not folder.is_dir():
+            if publisher(folder) != core:
                 continue
-            if folder.name.startswith(".new-") and now - folder.stat().st_mtime > 86400:
-                shutil.rmtree(folder)
-            elif CARD_ID.fullmatch(folder.name):
-                answer = saved_answer(folder.name)
-                if answer and now - answer["at"] > KEEP_DAYS * 86400:
-                    expired.append(folder)
+            age = now - folder.stat().st_mtime
+            if folder.name.startswith(UNFINISHED):
+                if age > 86400:
+                    shutil.rmtree(folder)
+                continue
+            answer = saved_answer(folder.name)
+            if answer:
+                age = now - answer["at"]
+            elif folder.name in listed:
+                continue
+            if age > KEEP_DAYS * 86400:
+                expired.append(folder)
     if expired:
         names = {f.name for f in expired}
         change_index(lambda entries: [e for e in entries if entry_id(e) not in names])
         for folder in expired:
-            shutil.rmtree(folder)
+            with contextlib.suppress(FileNotFoundError):  # another publish was first
+                shutil.rmtree(folder)
 
 
 # --- Commands ----------------------------------------------------------------------
@@ -633,29 +696,30 @@ def note(text):
 
 def publish(args):
     now = int(time.time())
-    terminal = os.environ.get("HC_TERMINAL_ID")
-    if not terminal or not TERMINAL.fullmatch(terminal):
-        terminal = None
-        note("no HC_TERMINAL_ID here, so the answer can't be sent to you. Use `herdr-review wait <id>`.")
     source = open_folder(args.folder)
     try:
         written = tidy(parse(read_file(source, "card.json", CARD_BYTES), "card.json"))
         card_id = new_id(str(written.get("title")), now)
-        card, notes = check_card(dict(written, id=card_id, created=now, terminal=terminal))
+        card, notes = check_card(dict(written, id=card_id, created=now, terminal=None))
         images = read_images(source, card_images(card))
     finally:
         os.close(source)
     for text in notes:
         note(text)
-    out = check_size((json.dumps(card, ensure_ascii=False, indent=2) + "\n").encode())
     # Before anything is written: is there a core, and an index this version may change?
     raw_index(call("doc.get", name=DOC).get("value"))
+    core = core_id()
+    terminal = own_terminal(core)
+    if terminal:
+        card["terminal"] = terminal
+    out = check_size((json.dumps(card, ensure_ascii=False, indent=2) + "\n").encode())
 
     reviews_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
     reviews_dir().chmod(0o700)
-    folder, unfinished = reviews_dir() / card_id, reviews_dir() / (".new-" + card_id)
+    folder, unfinished = reviews_dir() / card_id, reviews_dir() / (UNFINISHED + card_id)
     unfinished.mkdir(mode=0o700)
     try:
+        write_file(unfinished / MARKER, json.dumps({"id": card_id, "core": core}).encode())  # first: it says whose folder this is
         for name, image in images.items():
             write_file(unfinished / name, image)
             if len(image) >= THUMB_FROM:
@@ -677,7 +741,7 @@ def publish(args):
         raise
     print(card_id)
     try:
-        delete_expired()
+        delete_expired(core)
     except (Problem, OSError) as e:
         note("published, but couldn't delete old cards: %s" % e)
 
@@ -740,16 +804,21 @@ def wait(args):
 def remove(args):
     card_id = card_argument(args)
     folder = reviews_dir() / card_id
+    there = os.path.lexists(folder)
+    if there:
+        core = publisher(folder)
+        if not core:
+            raise Problem("%s isn't a card that herdr-review published, so nothing was deleted. "
+                          "If nobody needs it, delete it yourself." % folder)
+        if core != core_id():
+            raise Problem("%s was published to another herdr core, so nothing was deleted. Check HC_SESSION and HC_SOCKET." % card_id)
     listed = []
 
     def without(entries):
         listed[:] = [e for e in entries if entry_id(e) == card_id] or listed
         return [e for e in entries if entry_id(e) != card_id]
     change_index(without)  # first, so the index never lists a card that is gone
-    there = os.path.lexists(folder)
-    if folder.is_symlink():
-        folder.unlink()
-    elif there:
+    if there:
         shutil.rmtree(folder)
     if not listed and not there:
         raise Problem("no card %s here" % card_id)

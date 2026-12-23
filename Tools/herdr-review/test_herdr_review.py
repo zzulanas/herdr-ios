@@ -9,10 +9,12 @@ import importlib.util
 import io
 import json
 import os
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -48,6 +50,8 @@ with open(os.path.join(root, "lock"), "w") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     path = os.path.join(root, "doc.json")
     doc = json.load(open(path)) if os.path.exists(path) else {"value": None, "version": 0}
+    if method == "server.status":
+        reply(result={"core": {"id": os.environ.get("TEST_CORE", "c0ffee"), "name": "my-box"}})
     assert params["name"] == "herdr-reviews"
     if method == "doc.get":
         reply(result=doc)
@@ -99,7 +103,7 @@ class Shared(unittest.TestCase):
         for case in file["cases"]:
             with self.subTest(case["why"]):
                 expected = {k: v for k, v in dict(file["base"], **case["reads_as"]).items() if v is not None}
-                card = hr.check_card(dict(file["base"], **case["change"]))[0]
+                card = hr.read_card(json.dumps(dict(file["base"], **case["change"])).encode())
                 self.assertEqual(card, expected)
                 self.assertEqual(hr.check_card(card), (card, []))
 
@@ -120,6 +124,29 @@ class Shared(unittest.TestCase):
                 self.assertEqual(self.reason(hr.read_answer, json.dumps(case["answer"]).encode()), case["reason"])
 
 
+class TerminalSocket:
+    """The socket of the core this terminal is on. It answers any line with the core's id."""
+
+    def __init__(self, path, core):
+        self.listener = socket.socket(socket.AF_UNIX)
+        self.listener.bind(path)
+        self.listener.listen()
+        self.reply = json.dumps({"id": 1, "result": {"core": {"id": core}}}).encode() + b"\n"
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        with contextlib.suppress(OSError):
+            while True:
+                with self.listener.accept()[0] as s, contextlib.suppress(OSError):
+                    s.recv(4096)
+                    s.sendall(self.reply)
+
+    def close(self):
+        with contextlib.suppress(OSError):
+            self.listener.shutdown(socket.SHUT_RDWR)
+        self.listener.close()
+
+
 class Tool(unittest.TestCase):
     """The commands, in a temporary HOME with a stand-in for hc."""
 
@@ -133,7 +160,9 @@ class Tool(unittest.TestCase):
         hc = self.bin / "hc"
         hc.write_text(FAKE_HC)
         hc.chmod(0o755)
-        self.env = {"HOME": str(self.home), "PATH": str(self.bin), "HC_TERMINAL_ID": "t18"}
+        self.env = {"HOME": str(self.home), "PATH": str(self.bin), "HC_TERMINAL_ID": "t18",
+                    "HC_TERMINAL_SOCKET": str(self.root / "s")}
+        self.addCleanup(TerminalSocket(self.env["HC_TERMINAL_SOCKET"], "c0ffee").close)
         patch = mock.patch.dict(os.environ, self.env, clear=True)
         patch.start()
         self.addCleanup(patch.stop)
@@ -244,7 +273,7 @@ class Tool(unittest.TestCase):
             return real(method, **params)
         with mock.patch.object(hr, "call", call):
             self.publish()
-        self.assertEqual(seen, [["a.png", "card.json"]])
+        self.assertEqual(seen, [["a.png", "card.json", "published.json"]])
 
     def test_skipped_parts_are_pointed_out(self):
         self.write(sumary="typo", blocks=[{"type": "imgae", "src": "a.png"}, {"type": "text", "md": "x", "size": 1}])
@@ -260,9 +289,25 @@ class Tool(unittest.TestCase):
 
     def test_without_a_terminal(self):
         del os.environ["HC_TERMINAL_ID"]
-        self.publish()
-        self.assertIn("herdr-review wait", self.err)
+        card_id = self.publish()
+        self.assertIn("isn't a herdr terminal", self.err)
         self.assertNotIn("terminal", self.entries()[0])
+        self.assertNotIn("terminal", json.loads((self.reviews / card_id / "card.json").read_text()))
+
+    def test_a_terminal_of_another_core_is_left_out(self):
+        other = str(self.root / "other")
+        self.addCleanup(TerminalSocket(other, "0ddba11").close)
+        for path in (other, str(self.root / "nobody"), "x" * 300, None):
+            with self.subTest(path):
+                if path:
+                    os.environ["HC_TERMINAL_SOCKET"] = path
+                else:
+                    del os.environ["HC_TERMINAL_SOCKET"]
+                card_id = self.publish()
+                self.assertIn("isn't on the herdr core the card goes to", self.err)
+                self.assertIn("HC_SESSION", self.err)
+                self.assertNotIn("terminal", self.entries()[0])
+                self.assertNotIn("terminal", json.loads((self.reviews / card_id / "card.json").read_text()))
 
     # MARK: refused folders
 
@@ -445,11 +490,33 @@ class Tool(unittest.TestCase):
         self.run_tool("rm", second, code=1)
         self.assertTrue((self.reviews / second).exists(), "the files go last")
 
-    def test_rm_does_not_follow_a_symlink(self):
-        self.publish()
-        (self.reviews / "link").symlink_to(self.card)
-        self.run_tool("rm", "link")
-        self.assertTrue((self.card / "card.json").exists())
+    def test_rm_refuses_what_it_did_not_publish(self):
+        card_id = self.publish()
+        (self.reviews / "link").symlink_to(self.reviews / card_id)
+        notes = self.reviews / "notes"
+        notes.mkdir()
+        (notes / "todo.txt").write_text("mine")
+        copy = self.reviews / "copy"  # a real card's files under another name
+        copy.mkdir()
+        for name in ("card.json", "published.json"):
+            (copy / name).write_bytes((self.reviews / card_id / name).read_bytes())
+        (self.reviews / "file").write_text("x")
+        before = self.doc()
+        for name in ("link", "notes", "copy", "file"):
+            self.run_tool("rm", name, code=1)
+            self.assertIn("isn't a card that herdr-review published, so nothing was deleted", self.err)
+            self.assertTrue(os.path.lexists(self.reviews / name))
+        self.assertTrue((notes / "todo.txt").exists())
+        os.environ["TEST_CORE"] = "0ddba11"
+        self.run_tool("rm", card_id, code=1)
+        self.assertIn("another herdr core", self.err)
+        self.assertEqual(self.doc(), before)
+        self.assertTrue((self.reviews / card_id / "card.json").exists())
+
+    def test_rm_takes_an_entry_without_files_off_the_list(self):
+        self.set_doc({"v": 1, "cards": [{"id": "gone"}]})
+        self.run_tool("rm", "gone")
+        self.assertEqual(self.entries(), [])
 
     def test_old_answered_cards_are_deleted(self):
         old, recent, waiting = self.publish(), self.publish(), self.publish()
@@ -458,12 +525,40 @@ class Tool(unittest.TestCase):
         self.answer(recent)
         (self.reviews / "notes").mkdir()  # not a card
         (self.reviews / "link").symlink_to(self.reviews / old)
-        for name, at in ((".new-stale", long_ago), (".new-fresh", time.time())):
+        day_ago = time.time() - 90000
+        for name, at, core in ((".new-stale", day_ago, "c0ffee"), (".new-fresh", day_ago + 7200, "c0ffee"),
+                               (".new-theirs", day_ago, "0ddba11"), (".new-unknown", long_ago, None)):
             (self.reviews / name).mkdir()
+            if core:
+                (self.reviews / name / "published.json").write_text(json.dumps({"id": name[5:], "core": core}))
             os.utime(self.reviews / name, (at, at))
         new = self.publish()
         self.assertEqual([e["id"] for e in self.entries()], [new, waiting, recent])
-        self.assertEqual({p.name for p in self.reviews.iterdir()}, {new, waiting, recent, "notes", "link", ".new-fresh"})
+        self.assertEqual({p.name for p in self.reviews.iterdir()}, {new, waiting, recent, "notes", "link", ".new-fresh", ".new-theirs", ".new-unknown"})
+
+    def test_cards_that_are_not_listed_are_deleted_when_old(self):
+        old, recent, theirs, listed = (self.publish() for _ in range(4))
+        folder = self.reviews / theirs
+        (folder / "published.json").write_text(json.dumps({"id": theirs, "core": "0ddba11"}))
+        (self.reviews / "notes").mkdir()
+        self.set_doc({"v": 1, "cards": [e for e in self.entries() if e["id"] == listed]})
+        long_ago = time.time() - 31 * 86400
+        for name in (old, theirs, listed, "notes"):
+            os.utime(self.reviews / name, (long_ago, long_ago))
+        new = self.publish()
+        self.assertEqual({p.name for p in self.reviews.iterdir()}, {new, recent, theirs, listed, "notes"})
+        self.assertEqual([e["id"] for e in self.entries()], [new, listed])
+
+    def test_an_interrupted_publish_is_cleaned_up_later(self):
+        with mock.patch.object(hr, "change_index", side_effect=KeyboardInterrupt):
+            self.run_tool("publish", self.card, code=130)
+        left, = self.reviews.iterdir()
+        self.publish()
+        self.assertTrue(left.exists(), "it may still be running")
+        long_ago = time.time() - 31 * 86400
+        os.utime(left, (long_ago, long_ago))
+        self.publish()
+        self.assertFalse(left.exists())
 
     def test_help_is_enough(self):
         done = subprocess.run([sys.executable, str(TOOL), "--help"], env=self.env, stdout=subprocess.PIPE, check=True)
