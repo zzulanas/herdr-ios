@@ -237,6 +237,11 @@ extension ChatModel {
             .result(id: "e", isError: false, output: "Updated"),
             .tool(id: "f", name: "Bash", summary: "Type-check the project", detail: "npx tsc --noEmit", at: nil),
         ]
+        // HERDR_DEMO_AGENT_MESSAGE=1: the latest prompt came from another agent.
+        if ProcessInfo.processInfo.environment["HERDR_DEMO_AGENT_MESSAGE"] == "1" {
+            entries += [.user("<hc from=\"t30 docs\">\nThe **time slider** page is written. Which name should it use: `range` or `period`?\n</hc>", now.addingTimeInterval(-40)),
+                        .text("`range`, as in the URL.")]
+        }
         rebuild()
         phase = .ready
         demoObserver = NotificationCenter.default.addObserver(forName: Self.demoNote, object: nil, queue: .main) { [weak self] n in

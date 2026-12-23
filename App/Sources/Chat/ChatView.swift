@@ -138,6 +138,8 @@ private struct TurnView: View {
             }
             switch turn.prompt {
             case .user(let s): UserBubble(text: s)
+            case .agents(let messages):
+                ForEach(Array(messages.enumerated()), id: \.offset) { _, m in AgentBubble(message: m) }
             case .note(let s): Chip(symbol: "bell", text: s)
             case .command(let s): Chip(symbol: "command", text: s, mono: true)
             case nil: EmptyView()
@@ -228,6 +230,25 @@ private struct UserBubble: View {
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(HC.accent.opacity(0.16), in: .rect(cornerRadius: 18))
                 .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(HC.accent.opacity(0.25), lineWidth: 1))
+        }
+    }
+}
+
+/// A message from another agent: on the other side from yours, with the name it gave.
+private struct AgentBubble: View {
+    let message: AgentMessage
+    @Environment(\.dynamicTypeSize) private var typeSize
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                Label { Text(verbatim: "From \(message.from)") } icon: { Image(systemName: "person.2").accessibilityHidden(true) }
+                    .font(HF.ui(12.5, .medium)).foregroundStyle(HC.muted)
+                    .accessibilityIdentifier("agent-message-from")
+                ChatMarkdown(text: message.text, size: 14.5)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(HC.raised, in: .rect(cornerRadius: 18))
+            Spacer(minLength: typeSize.isAccessibilitySize ? 0 : 24)
         }
     }
 }
