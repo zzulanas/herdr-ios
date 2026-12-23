@@ -1,0 +1,50 @@
+▝▜██████▀  Sonnet 5.6 · Example Plan
+ ▝▝   ▝▝   /private/tmp/webapp
+
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open
+ ▐▛███▛█   Claude Code v2.1.357
+ ▐▛███▛█   Claude Code v2.1.357
+▝▜██████▀  Sonnet 5.6 · Example Plan
+ ▝▝   ▝▝   /private/tmp/webapp
+
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open
+  1 more notice hidden (ctrl+o to expand)
+
+❯ Run exactly this one Bash command, with no description, and nothing else:
+  echo alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo
+  lima mike november oscar papa quebec romeo sierra tango > words.txt
+
+⏺ Bash(echo alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo
+      lima mike november oscar papa quebec romeo sierra tango > words.txt)
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ Read src/greet.js, then use the Edit tool to change 'Hello ' to 'Hi there, '
+  in it. Nothing else.
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ Update(src/greet.js)
+  ⎿  Rejected update to src/greet.js
+      1  export function greet(name) {
+      2 -  return "Hello " + name;
+      2 +  return "Hi there, " + name;
+      3  }
+
+❯ Use the AskUserQuestion tool to ask me one single-select question, header
+  'Storage', question 'Which database should we use?', options: Postgres (Runs
+  on the box already), SQLite (One file, no server), Redis (Fast, but keeps
+  data in memory). Nothing else.
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask · Storage
+
+  Which database should we use?
+  ❯ 1. Postgres
+       Runs on the box already
+    2. SQLite
+       One file, no server
+    3. Redis
+       Fast, but keeps data in memory
+    4. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel

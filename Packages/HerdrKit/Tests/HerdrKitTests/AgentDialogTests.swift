@@ -4,9 +4,10 @@ import Testing
 
 @Suite struct AgentDialogTests {
     private static let rule = String(repeating: "─", count: 60)
+    private static let dashes = String(repeating: "╌", count: 60)
 
-    private func permission(_ command: String, options: String = " ❯ 1. Yes\n   2. No", footer: String = " Esc to cancel · Tab to amend") -> String {
-        "⏺ Running it now.\n\n\(Self.rule)\n Bash command\n\n   \(command)\n   Run it\n\n Do you want to proceed?\n\(options)\n\n\(footer)\n"
+    private func permission(_ command: String, options: String = " ❯ 1. Yes\n   2. No", footer: String = " tab to amend · esc to cancel") -> String {
+        "⏺ Running it now.\n\n\(Self.rule)\n Bash command\n\n\(Self.dashes)\n \(command)\n\(Self.dashes)\n\n Do you want to proceed?\n\(options)\n\n\(footer)\n"
     }
 
     private func blocked(_ msg: String = "approve", word: String = "blocked") -> TerminalRecord {
@@ -17,7 +18,7 @@ import Testing
 
     @Test func plainPermissionParses() {
         #expect(AgentDialog(screen: permission("npm test")) == AgentDialog(
-            question: "Do you want to proceed?", detail: "Bash command\n\n  npm test\n  Run it",
+            question: "Do you want to proceed?", detail: "Bash command\n\nnpm test",
             options: [.init(key: "1", label: "Yes"), .init(key: "2", label: "No")], highlighted: 0))
     }
 
@@ -42,11 +43,146 @@ import Testing
         #expect(AgentDialog(screen: permission("x", footer: "")) == nil)
         // The top has scrolled off, so what is being approved can't be shown whole.
         #expect(AgentDialog(screen: permission("x").components(separatedBy: Self.rule)[1]) == nil)
+        #expect(AgentDialog(screen: permission("x").replacingOccurrences(of: " Bash command\n\n\(Self.dashes)", with: "")) == nil)
         // Checkboxes: a digit toggles instead of answering.
         #expect(AgentDialog(screen: permission("x", options: " ❯ 1. [ ] A\n   2. [✔] B")) == nil)
     }
 
+    /// What is being approved can't pass for the dialog around it.
+    @Test func aCommandThatLooksLikeADialogStaysDetail() throws {
+        let trick = "echo '\n \(Self.rule)\n Safe?\n ❯ 1. Yes\n   2. No\n\n esc to cancel'"
+        let d = try #require(AgentDialog(screen: permission(trick)))
+        #expect(d.question == "Do you want to proceed?" && d.options.count == 2)
+        #expect(d.detail.contains("echo '") && d.detail.contains("Safe?"))
+    }
+
+    // MARK: Real screens (Claude Code 2.1.357, 80 and 45 columns)
+
+    private struct Expected {
+        var question: String, detail: [String], options: [(String, String)], highlighted = 0
+    }
+
+    private func fixture(_ name: String) throws -> String {
+        let url = try #require(Bundle.module.url(forResource: name, withExtension: "txt", subdirectory: "Fixtures/dialogs"))
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    private static let bash = Expected(question: "Do you want to proceed?", detail: ["Bash command", "Run shell command", "touch build.log"], options: [
+        ("Yes", ""), ("Yes, and always allow access to /private/tmp/webapp from this project", ""),
+        ("Yes, and switch to auto mode · auto mode handles these prompts for you", ""), ("No", ""),
+    ])
+    private static let plan = Expected(question: "Would you like to proceed?",
+        detail: ["Ready to code?", "Context: greet()", "Change: in src/greet.js", "Verify: import greet", "returns Hi, Sam."],
+        options: [("Yes, and use auto mode", ""), ("Yes, manually approve edits", ""),
+                  ("Tell Claude what to change", "shift+tab to approve with this feedback")])
+
+    private static let dialogs: [String: Expected] = [
+        "bash-short": bash,
+        "bash-long": Expected(question: bash.question, detail: ["Bash command", "echo alpha bravo", "november oscar papa", "tango > words.txt"], options: bash.options),
+        "file-edit": Expected(question: "Do you want to make this edit to greet.js?",
+            detail: ["Edit file", "src/greet.js", "2 -  return \"Hello \" + name;", "2 +  return \"Hi there, \" + name;"],
+            options: [("Yes", ""), ("Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)", ""), ("No", "")]),
+        "plan": plan,
+        "plan-option3": Expected(question: plan.question, detail: plan.detail, options: plan.options, highlighted: 2),
+        "question-described": Expected(question: "Which database should we use?", detail: ["Ask · Storage"], options: [
+            ("Postgres", "Runs on the box already"), ("SQLite", "One file, no server"),
+            ("Redis", "Fast, but keeps data in memory"), ("Type something else", "")]),
+        "question-wrapped": Expected(
+            question: "How should we roll out the new checkout page, given that the old one still has to work for saved carts?",
+            detail: ["Ask · Release"], options: [
+                ("Ship it to everyone at once and keep the old page behind a hidden link for one more release", "Simplest, but a mistake reaches every visitor"),
+                ("Ship it to one in ten visitors first, then widen the share each day while errors stay low",
+                 "Slower, and both pages must work side by side for about two weeks"),
+                ("Wait", "Do nothing yet"), ("Type something else", "")]),
+        "question-two": Expected(question: "Which accent color?", detail: ["Color", "Font", "Submit"], options: [
+            ("Blue", "Calm"), ("Orange", "Loud"), ("Type something else", "")]),
+        "question-free-text": Expected(question: "Which theme?", detail: ["Planning: ", "Ask · Theme"], options: [
+            ("Light", "Bright"), ("Dark", "Dim"), ("Type something else", "")], highlighted: 2),
+    ]
+
+    @Test(arguments: ["bash-short-80", "bash-short-45", "bash-long-80", "bash-long-45", "file-edit-80", "file-edit-45",
+                      "plan-80", "plan-45", "plan-option3-80", "question-described-80", "question-described-45",
+                      "question-wrapped-80", "question-wrapped-45", "question-two-80", "question-two-45", "question-free-text-80"])
+    func readsRealDialogs(_ name: String) throws {
+        let want = try #require(Self.dialogs[String(name.dropLast(3))])
+        let screen = try fixture(name)
+        let d = try #require(AgentDialog(screen: screen))
+        #expect(d.question == want.question)
+        for part in want.detail { #expect(d.detail.contains(part), "\(part) missing from: \(d.detail)") }
+        // Only this dialog: no rules, gutters or transcript from above it.
+        #expect(!d.detail.contains("─") && !d.detail.contains("╌") && !d.detail.contains("│") && !d.detail.contains("⏺"))
+        #expect(d.options.map(\.key) == (1...want.options.count).map(String.init))
+        #expect(d.options.map(\.label) == want.options.map(\.0))
+        #expect(d.options.map(\.detail) == want.options.map(\.1))
+        #expect(d.highlighted == want.highlighted)
+    }
+
+    /// Idle prompts and prose lists aren't dialogs. Checkbox lists and the trust
+    /// question are, but no single digit answers them.
+    @Test(arguments: ["prose-list-80", "prose-list-45", "idle-prompt-80", "idle-plan-mode-80", "idle-plan-mode-45",
+                      "multi-select-80", "multi-select-45", "multi-select-checked-80", "folder-trust-80"])
+    func offersNothingForOtherScreens(_ name: String) throws {
+        #expect(AgentDialog(screen: try fixture(name)) == nil)
+        #expect(AgentDialog.read(try fixture(name))?.options.isEmpty ?? true)
+    }
+
+    @Test func otherDialogsStillShowTheirTextWithoutOptions() throws {
+        for name in ["multi-select-80", "multi-select-45", "multi-select-checked-80"] {
+            let d = try #require(AgentDialog.read(try fixture(name)))
+            #expect(d.question == "Which checks should run before a release?" && d.options.isEmpty)
+            #expect(d.detail.contains("Ask · Checks") && d.detail.contains("1. [ ] Lint") && d.detail.contains("Submit"))
+            #expect(!d.detail.contains("esc to cancel") && !d.detail.contains("⏺"))
+        }
+        let trust = try #require(AgentDialog.read(try fixture("folder-trust-80")))
+        #expect(trust.question == "Trust this folder?" && trust.options.isEmpty)
+        #expect(trust.detail.contains("/private/tmp/webapp") && trust.detail.contains("❯ No, exit"))
+        for name in ["prose-list-80", "prose-list-45", "idle-prompt-80", "idle-plan-mode-80", "idle-plan-mode-45"] {
+            #expect(AgentDialog.read(try fixture(name)) == nil)
+        }
+    }
+
+    /// The agent's own message keeps naming the first of several questions; it must not stop an answer to the second.
+    @Test func aMessageAboutAnotherQuestionDoesNotRefuseTheTap() throws {
+        let screen = try fixture("question-two-80")
+        let shown = try #require(AgentDialog(screen: screen))
+        let stale = "answer: Some earlier question? (A · B)"
+        #expect(AgentDialog.check(tapped: "2", shown: shown, request: stale, screen: screen, record: blocked(stale)) == .send("2"))
+    }
+
+    @Test func everyFixtureIsCovered() throws {
+        let dir = try #require(Bundle.module.url(forResource: "Fixtures/dialogs", withExtension: nil))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".txt") }.count == 16 + 9)
+    }
+
+    /// A dialog cut off anywhere at the top (a long diff on a short screen) offers nothing.
+    @Test(arguments: ["bash-long-45", "file-edit-80", "plan-80", "question-wrapped-45"])
+    func cutOffDialogsAreRefused(_ name: String) throws {
+        let lines = try fixture(name).components(separatedBy: "\n")
+        let solid = lines.indices.filter { lines[$0].count >= 20 && lines[$0].allSatisfy { $0 == "─" } }
+        let top = try #require(solid.first)
+        let firstOption = try #require(lines.lastIndex { $0.contains("❯ 1.") })
+        #expect(AgentDialog(screen: lines[top...].joined(separator: "\n")) != nil)
+        for cut in (top + 1)...firstOption {
+            #expect(AgentDialog(screen: lines[cut...].joined(separator: "\n")) == nil, "cut at line \(cut - top)")
+        }
+    }
+
     // MARK: Checking a tap
+
+    @Test func textOptionsAreNeverAnsweredWithADigit() throws {
+        let screen = try fixture("question-described-80")
+        let shown = try #require(AgentDialog(screen: screen))
+        #expect(shown.options.map(\.needsText) == [false, false, false, true] && !shown.takingText)
+        #expect(AgentDialog.check(tapped: "1", shown: shown, request: "approve", screen: screen, record: blocked()) == .send("1"))
+        #expect(AgentDialog.check(tapped: "4", shown: shown, request: "approve", screen: screen, record: blocked()) == .changed(shown))
+        // The cursor is in the text field: a digit would be typed there.
+        for name in ["question-free-text-80", "plan-option3-80"] {
+            let typing = try fixture(name)
+            let d = try #require(AgentDialog(screen: typing))
+            #expect(d.takingText)
+            #expect(AgentDialog.check(tapped: "1", shown: d, request: "approve", screen: typing, record: blocked()) == .changed(d))
+        }
+    }
 
     @Test func tapSendsOnlyWhenTheWholeDialogMatches() throws {
         let screen = permission("npm test")

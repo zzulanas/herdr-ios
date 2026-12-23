@@ -1,0 +1,50 @@
+❯ Use the AskUserQuestion tool to ask me one single-select question, header
+  'Storage', question 'Which database should we use?', options: Postgres (Runs
+  on the box already), SQLite (One file, no server), Redis (Fast, but keeps
+  data in memory). Nothing else.
+
+⏺ Answered Claude's questions:
+  ⎿  · Which database should we use? → SQLite
+
+⏺ You picked SQLite (one file, no server).
+
+✻ Cogitated for 2s · done 12:02 AM
+
+❯ Use the AskUserQuestion tool to ask me one multi-select question (multiSelect
+  true), header 'Checks', question 'Which checks should run before a
+  release?', options: Lint (Style and unused code), Unit tests (Fast, no
+  network), Screenshots (Compares every page). Nothing else.
+
+⏺ Answered Claude's questions:
+  ⎿  · Which checks should run before a release? → Unit tests, Lint
+
+⏺ You picked Unit tests and Lint.
+
+✻ Crunched for 2s · done 12:03 AM
+
+❯ Use the AskUserQuestion tool to ask me one single-select question, header
+  'Release', question 'How should we roll out the new checkout page, given that
+  the old one still has to work for saved carts?', with exactly these three
+  option labels, word for word, and descriptions: label 'Ship it to everyone at
+  once and keep the old page behind a hidden link for one more release'
+  description 'Simplest, but a mistake reaches every visitor'; label 'Ship it
+  to one in ten visitors first, then widen the share each day while errors stay
+  low' description 'Slower, and both pages must work side by side for about
+  two weeks'; label 'Wait' description 'Do nothing yet'. Nothing else.
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask · Release
+
+  │ How should we roll out the new checkout page, given that the old one still
+  │ has to work for saved carts?
+  ❯ 1. Ship it to everyone at once and keep the old page behind a hidden link
+       for one more release
+       Simplest, but a mistake reaches every visitor
+    2. Ship it to one in ten visitors first, then widen the share each day
+       while errors stay low
+       Slower, and both pages must work side by side for about two weeks
+    3. Wait
+       Do nothing yet
+    4. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
