@@ -156,7 +156,9 @@ for raw in data.split(b'\n'):
         if s.startswith('<task-notification>'):
             emit(k='note', t=tag(s, 'summary') or 'Background task finished', ts=ts); continue
         if s.startswith('<local-command-stdout>') or s.startswith('<local-command-caveat>') or s.startswith('Caveat:'): continue
-        # As it is, reminders and command tags included: who wrote what is decided on all of it (PromptPart).
+        # Otherwise as it is, reminders and command tags included: who wrote what is decided on all of
+        # it (PromptPart). Reminders before everything else hold no agent's text, and would use up the limit.
+        s = re.sub(r'\A(?:\s*<system-reminder>.*?</system-reminder>)+', '', s, flags=re.S)
         if s.strip(): emit(k='user', t=s[:20000], cut=len(s) > 20000, ts=ts)
     elif t == 'assistant':
         for b in c if isinstance(c, list) else []:
