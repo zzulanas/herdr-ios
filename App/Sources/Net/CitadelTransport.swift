@@ -65,7 +65,8 @@ final class CitadelTransport: ByteTransport, @unchecked Sendable {
             loop.end()
             throw Self.reason(error)
         }
-        loop.loggedIn()
+        // Closed meanwhile, and this thread came late: the loop took the connection with it.
+        guard loop.loggedIn() else { throw HerdrError(code: -1, kind: "closed", message: "Disconnected") }
         let isClosed: Bool = lock.withLock {
             self.client = client; self.onClose = onClose; return closed
         }
@@ -191,7 +192,13 @@ final class AttemptLoop: @unchecked Sendable {
     }
     func leave() { change { users -= 1 } }
     func lookupDone() { change { lookingUp = false } }
-    func loggedIn() { change { lookingUp = false; loggingIn = false } }
+    /// False: too late, the loop is shutting down, and using the connection would wait on it for good.
+    func loggedIn() -> Bool {
+        lock.withLock {
+            lookingUp = false; loggingIn = false
+            return !shut
+        }
+    }
 
     /// No new users; shuts down as soon as the present ones allow.
     func end() {
