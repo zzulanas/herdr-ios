@@ -26,8 +26,9 @@ final class SetupTests: XCTestCase {
     }
 
     /// Demo data with Settings open.
-    private func launchSettings() -> XCUIApplication {
+    private func launchSettings(env: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication()
+        for (k, v) in env { app.launchEnvironment[k] = v }
         app.launchEnvironment["HERDR_DEMO"] = "1"
         app.launchEnvironment["HERDR_DEBUG_OPEN"] = "settings"
         app.launchArguments += ["-machines", "<5b5d>"] + themeArgs   // no saved machines: the demo adds its own
@@ -75,6 +76,13 @@ final class SetupTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Checking…"].exists)
         again.tap()
         XCTAssertTrue(app.staticTexts["Couldn't check"].waitForExistence(timeout: 10), "the second check never ended")
+    }
+
+    /// The check used to wait for iOS to answer about the permission first.
+    func testNotifierStatusCheckDoesNotWaitForThePermission() {
+        let app = launchSettings(env: ["HERDR_DEBUG_SLOW_PERMISSION": "60"])
+        XCTAssertTrue(app.staticTexts["Couldn't check"].waitForExistence(timeout: 15), "still waiting for the permission")
+        XCTAssertTrue(app.buttons["Check again"].exists)
     }
 
     // MARK: Failed connections

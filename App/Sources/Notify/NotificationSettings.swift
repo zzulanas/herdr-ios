@@ -10,18 +10,22 @@ import HerdrKit
 struct NotificationSection: View {
     @Environment(AppStore.self) private var store
     @State private var push = Push.shared
-    @State private var notifier: NotifierState = .unknown
+    @State private var check = NotifierCheck()
+    private var notifier: NotifierCheck.State { check.state }
     @Binding var showSetup: Bool
     @State private var testing = false
-
-    enum NotifierState: Equatable { case unknown, checkFailed, notInstalled, noKey, stopped, running }
 
     var body: some View {
         Section {
             row("Permission", value: permissionText, ok: push.authorization == .authorized)
+                .task(id: store.phase) {        // on one row: on the Section it would run for each
+                    await push.refreshAuthorization()
+                    if store.phase == .connected { await push.upload(to: store) }
+                }
             row("This phone", value: push.registered(on: store.activeMachine) ? "Registered on \(store.machineTitle)" : (push.token == nil ? "No push token yet" : "Not registered"),
                 ok: push.registered(on: store.activeMachine))
             row("Notifier on \(store.machineTitle)", value: notifierText, ok: notifier == .running)
+                .onChange(of: store.phase == .connected, initial: true) { check.start(store) }
             if push.authorization == .denied {
                 Button("Allow in iOS Settings") {
                     if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
@@ -30,11 +34,11 @@ struct NotificationSection: View {
                 Button("Allow notifications") { Task { await push.requestIfNeeded(); await push.upload(to: store) } }
             }
             if notifier == .checkFailed {
-                Button("Check again") { notifier = .unknown; Task { await refresh() } }
+                Button("Check again") { check.start(store) }
             }
             Button(notifier == .running ? "Reinstall on \(store.machineTitle)…" : "Set up on \(store.machineTitle)…") { showSetup = true }
                 .disabled(store.phase != .connected)
-                .onChange(of: showSetup) { _, open in if !open { Task { await refresh() } } }
+                .onChange(of: showSetup) { _, open in if !open { check.start(store) } }
             if notifier == .running {
                 Button { test() } label: {
                     HStack { Text("Send a test notification"); if testing { Spacer(); ProgressView() } }
@@ -45,10 +49,6 @@ struct NotificationSection: View {
             Text("Notifications")
         } footer: {
             Text("\(store.machineTitle) sends the notifications: it pushes to Apple directly when an agent needs you or finishes, so they arrive even when Herdr is closed.")
-        }
-        .task(id: store.phase) {
-            await push.refreshAuthorization()
-            if store.phase == .connected { await push.upload(to: store); await refresh() }
         }
     }
 
@@ -79,23 +79,6 @@ struct NotificationSection: View {
         }
     }
 
-    private func refresh() async {
-        guard store.phase == .connected else { notifier = .unknown; return }
-        let script = #"d="$HOME/.config/herdr-ios"; [ -f "$d/herdr-notify.py" ] || { echo none; exit 0; }; [ -f "$d/apns.json" ] || { echo nokey; exit 0; }; if systemctl --user is-active --quiet herdr-notify 2>/dev/null || pgrep -f herdr-notify.py >/dev/null; then echo running; else echo stopped; fi"#
-        let r = try? await store.exec(argv: ["sh", "-c", script], cwd: nil, on: nil, timeout: 10, input: nil)
-        if Task.isCancelled { return }      // another check is on its way
-        guard let r, r.code == 0, !r.timedOut else {
-            notifier = store.phase == .connected ? .checkFailed : .unknown
-            return
-        }
-        switch String(decoding: r.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "running": notifier = .running
-        case "stopped": notifier = .stopped
-        case "nokey": notifier = .noKey
-        default: notifier = .notInstalled
-        }
-    }
-
     private func test() {
         testing = true
         Task {
@@ -108,6 +91,41 @@ struct NotificationSection: View {
                 let err = r.map { String(decoding: $0.stderr + $0.stdout, as: UTF8.self) } ?? "Not connected"
                 store.toast("Test failed", body: String(err.suffix(200)), level: "error")
             }
+        }
+    }
+}
+
+/// Asks the box whether the notifier runs there. It owns its task, so no row coming or
+/// going can end a check, and it waits for nothing else. One at a time: only a check that
+/// a newer one replaced ends without a result.
+@MainActor @Observable
+final class NotifierCheck {
+    enum State: Equatable { case unknown, checkFailed, notInstalled, noKey, stopped, running }
+    /// `unknown` while connected means a check is running.
+    private(set) var state = State.unknown
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    func start(_ store: AppStore) {
+        task?.cancel()
+        task = nil
+        if state == .checkFailed || store.phase != .connected { state = .unknown }
+        guard store.phase == .connected else { return }
+        task = Task { [weak self] in
+            let result = await Self.ask(store)
+            guard !Task.isCancelled else { return }
+            self?.state = store.phase == .connected ? result : .unknown
+        }
+    }
+
+    private static func ask(_ store: AppStore) async -> State {
+        let script = #"d="$HOME/.config/herdr-ios"; [ -f "$d/herdr-notify.py" ] || { echo none; exit 0; }; [ -f "$d/apns.json" ] || { echo nokey; exit 0; }; if systemctl --user is-active --quiet herdr-notify 2>/dev/null || pgrep -f herdr-notify.py >/dev/null; then echo running; else echo stopped; fi"#
+        guard let r = try? await store.exec(argv: ["sh", "-c", script], cwd: nil, on: nil, timeout: 10, input: nil),
+              r.code == 0, !r.timedOut else { return .checkFailed }
+        return switch String(decoding: r.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "running": .running
+        case "stopped": .stopped
+        case "nokey": .noKey
+        default: .notInstalled
         }
     }
 }
