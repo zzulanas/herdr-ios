@@ -41,6 +41,26 @@ import Testing
                 == ["working 2: p >w >d"])
     }
 
+    @Test func finishedSubAgentStaysUnderItsIdleParent() {
+        #expect(layout(Agent(id: "p", attention: .idle), Agent(id: "c", parent: "p", attention: .done)) == ["idle 1: p >c"])
+        #expect(layout(Agent(id: "p", attention: .done), Agent(id: "c", parent: "p", attention: .idle)) == ["done 1: p >c"])
+    }
+
+    /// Everyone finishes, then the parent is opened: that marks only the parent
+    /// seen, and must not scatter its sub-agents.
+    @Test func openingAFinishedParentKeepsTheFamilyTogether() {
+        let family = ["p", "c1", "c2", "c3"]
+        var tracker = AttentionTracker()
+        func home() -> [String] {
+            let a = family.map { Agent(id: $0, parent: $0 == "p" ? nil : "p", attention: tracker.display($0)) }
+            return layout(a[0], a[1], a[2], a[3])
+        }
+        for word in ["working", "idle"] { for f in family { tracker.setWord(f, word, looking: false) } }
+        #expect(home() == ["done 4: p >c1 >c2 >c3"])
+        tracker.markSeen(["p"])
+        #expect(home() == ["idle 1: p >c1 >c2 >c3"])
+    }
+
     @Test func grandchildrenAreListed() {
         #expect(layout(Agent(id: "p", attention: .working), Agent(id: "c", parent: "p", attention: .working), Agent(id: "g", parent: "c", attention: .idle),
                        Agent(id: "c2", parent: "p", attention: .idle)) == ["working 2: p >c >g >c2"])

@@ -2,9 +2,9 @@ import Foundation
 
 /// Home's agent sections (Needs you, Working, Done, Idle).
 ///
-/// A sub-agent sits under its parent unless it is more urgent than the row it
-/// would sit under: then it gets its own row in its own section, so a waiting or
-/// working one is never filed under "Idle". Every agent appears exactly once.
+/// A sub-agent sits under its parent unless it is waiting or working and the row it
+/// would sit under is less urgent: then it gets its own row in its own section, so
+/// it is never filed under "Idle". Every agent appears exactly once.
 public enum HomeGrouping {
     public struct Agent: Equatable, Sendable {
         public var id: String
@@ -38,9 +38,7 @@ public enum HomeGrouping {
         }
     }
 
-    /// Sections top to bottom, most urgent first. (`Attention`'s own order puts
-    /// done above working; a sub-agent that finished under a working parent is
-    /// that parent's business, so it stays nested.)
+    /// Sections top to bottom.
     public static let order: [Attention] = [.blocked, .working, .done, .idle]
 
     /// Non-empty sections; rows keep the order of `agents`.
@@ -79,5 +77,7 @@ public enum HomeGrouping {
     }
 
     private static func section(_ a: Attention) -> Attention { a == .none ? .idle : a }
-    private static func urgency(_ a: Attention) -> Int { order.count - (order.firstIndex(of: section(a)) ?? order.count) }
+    /// Done and idle count the same: a sub-agent that finished is its parent's
+    /// business, also after the parent has been looked at.
+    private static func urgency(_ a: Attention) -> Int { a == .blocked ? 2 : a == .working ? 1 : 0 }
 }
