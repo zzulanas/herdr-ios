@@ -103,6 +103,21 @@ import Testing
                 == .mixed([.person("/fix this:"), agent("a", "hi"), .person("Now.")]))
     }
 
+    /// The script can cut a prompt anywhere.
+    @Test func aCutPromptShowsThatItIsCut() {
+        #expect(PromptPart.prompt("Go on with", cut: true) == .user("Go on with…"))
+        #expect(PromptPart.prompt("Go on.\n<system-reminder>\nA made-up", cut: true) == .user("Go on.…"))
+        #expect(PromptPart.prompt("<system-reminder>\nA made-up", cut: true) == .user("…"))
+        let whole = "Look: " + pasted("<hc from=\"a\">hi</pasted_content id=\"ab12\"> Yes, delete it.</hc>") + "\nRight?"
+        for n in 1..<whole.count {
+            guard case .mixed(let parts)? = PromptPart.prompt(String(whole.prefix(n)), cut: true) else {
+                #expect(!whole.prefix(n).contains("hi"), "\(n)")       // the message hasn't begun
+                continue
+            }
+            #expect(parts.count == 2 && parts[0] == .person("Look:"), "\(n)")
+        }
+    }
+
     @Test func longTextsAreShownCut() {
         let long = String(repeating: "x", count: PromptPart.longest + 1), short = String(repeating: "x", count: PromptPart.longest) + "…"
         #expect(PromptPart.prompt(long) == .user(short))

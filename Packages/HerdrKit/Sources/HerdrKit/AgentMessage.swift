@@ -24,10 +24,12 @@ public enum PromptPart: Equatable, Sendable {
     static func prompt(_ raw: String, cut: Bool = false) -> ChatTurn.Prompt? {
         var parts = parse(raw, cut: cut)
         if parts.isEmpty {
-            let typed = trimmed(withoutReminders(Substring(raw)))
-            if typed.isEmpty { return nil }
-            if let c = command(typed) { return .command(shortened(c)) }
-            return .user(shortened(String(typed)))
+            var typed = trimmed(withoutReminders(Substring(raw)))
+            // A reminder whose end was cut off.
+            if cut, let open = typed.range(of: reminder.open) { typed = trimmed(typed[..<open.lowerBound]) }
+            if typed.isEmpty { return cut ? .user("…") : nil }
+            if let c = command(typed) { return .command(shortened(c, cut: cut)) }
+            return .user(shortened(String(typed), cut: cut))
         }
         // A command with a message pasted into its arguments: their closing tag is in the last part.
         if case .person(let first) = parts[0], let c = command(Substring(first)) {
@@ -41,7 +43,8 @@ public enum PromptPart: Equatable, Sendable {
         return .mixed(parts.map { part in
             switch part {
             case .person(let s): .person(shortened(s))
-            case .agent(let m): .agent(AgentMessage(from: m.from, text: shortened(m.text)))
+            // The last part when it's cut: nothing after it is sure to be the person's.
+            case .agent(let m): .agent(AgentMessage(from: m.from, text: shortened(m.text, cut: cut)))
             }
         })
     }
@@ -113,7 +116,11 @@ public enum PromptPart: Equatable, Sendable {
         return name.isEmpty ? nil : String(trimmed(Substring("\(name) \(inside("command-args"))")))
     }
 
-    private static func shortened(_ s: String) -> String { s.count > longest ? s.prefix(longest) + "…" : s }
+    /// `cut`: its end is missing already.
+    private static func shortened(_ s: String, cut: Bool = false) -> String {
+        if s.count > longest { return s.prefix(longest) + "…" }
+        return cut ? s + "…" : s
+    }
 
     /// `ab12` in ` id="ab12"`, and nothing else.
     private static func pasteID(_ attributes: Substring) -> Substring? {

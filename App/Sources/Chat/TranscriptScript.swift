@@ -82,7 +82,7 @@ if fresh:
     off = max(0, size - INITIAL)
 
 out = []
-def emit(**e): out.append(json.dumps(e, ensure_ascii=False))
+def emit(**e): out.append(e)
 def cut(s, n): return s if len(s) <= n else s[:n] + '…'
 def tag(s, name):
     m = re.search('<%s>(.*?)</%s>' % (name, name), s, re.S)
@@ -157,7 +157,7 @@ for raw in data.split(b'\n'):
             emit(k='note', t=tag(s, 'summary') or 'Background task finished', ts=ts); continue
         if s.startswith('<local-command-stdout>') or s.startswith('<local-command-caveat>') or s.startswith('Caveat:'): continue
         # As it is, reminders and command tags included: who wrote what is decided on all of it (PromptPart).
-        if s.strip(): emit(k='user', t=s[:100000], cut=len(s) > 100000, ts=ts)
+        if s.strip(): emit(k='user', t=s[:20000], cut=len(s) > 20000, ts=ts)
     elif t == 'assistant':
         for b in c if isinstance(c, list) else []:
             if not isinstance(b, dict): continue
@@ -167,8 +167,16 @@ for raw in data.split(b'\n'):
                 n = b.get('name') or 'Tool'; i = b.get('input') or {}
                 emit(k='tool', id=b.get('id') or '', name=n, sum=cut(summary(n, i), 200), detail=detail(n, i), ts=ts)
 
+# All prompts of one read together: past this many characters the older ones keep only their start.
+left = 400000
+for e in reversed(out):
+    if e['k'] != 'user': continue
+    n = max(left, 1000)
+    if len(e['t']) > n: e['t'] = e['t'][:n]; e['cut'] = True
+    left = max(0, left - len(e['t']))
+
 print(json.dumps({'k': 'head', 'session': sid, 'path': short(path), 'size': size, 'next': nxt, 'start': start, 'fresh': fresh, 'more': nxt < size}))
-print('\n'.join(out))
+print('\n'.join(json.dumps(e, ensure_ascii=False) for e in out))
 """#
         .replacingOccurrences(of: "INITIAL", with: String(initialTail))
         .replacingOccurrences(of: "MAXREAD", with: String(maxRead))
