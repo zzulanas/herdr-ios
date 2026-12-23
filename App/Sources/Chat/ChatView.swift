@@ -98,7 +98,7 @@ struct ChatView: View {
                 Button { shownTurns += Self.turnPage } label: {
                     Label("Show \(min(Self.turnPage, model.turns.count - shown.count)) earlier", systemImage: "chevron.up")
                         .font(HF.ui(13, .medium)).foregroundStyle(HC.dim)
-                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
             }
@@ -247,9 +247,11 @@ private struct FoldRow: View {
                 Spacer(minLength: 0)
             }
             .foregroundStyle(HC.dim)
+            .frame(minHeight: 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .padding(.vertical, -10)        // 44 pt to touch, in the gaps around it
         .accessibilityHint(expanded ? "Hides the steps" : "Shows the steps")
     }
 }
@@ -282,12 +284,12 @@ private struct ToolGroup: View {
 
     var body: some View {
         let shown = showAll || calls.count <= visible + 1 ? calls[...] : calls.suffix(visible)
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 0) {
             if shown.count < calls.count {
                 Button { withAnimation(.smooth(duration: 0.2)) { showAll = true } } label: {
                     Text("\(calls.count - shown.count) earlier step\(calls.count - shown.count == 1 ? "" : "s")")
                         .font(HF.ui(12.5)).foregroundStyle(HC.dim)
-                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
             }
@@ -322,7 +324,7 @@ private struct ToolRow: View {
                     Spacer(minLength: 0)
                     status
                 }
-                .frame(minHeight: 28)
+                .frame(minHeight: 44)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -616,10 +618,11 @@ private struct BlockedCard: View {
         SideBySide {
             Text(why).font(HF.ui(13)).foregroundStyle(HC.muted).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Open Terminal") { withAnimation(.smooth(duration: 0.25)) { mode = "terminal" } }
-                .font(HF.ui(13, .semibold)).foregroundStyle(HC.accent)
-                .buttonStyle(.plain).fixedSize()
-                .frame(minHeight: 32).contentShape(.rect)
+            Button { withAnimation(.smooth(duration: 0.25)) { mode = "terminal" } } label: {
+                Text("Open Terminal").font(HF.ui(13, .semibold)).foregroundStyle(HC.accent)
+                    .fixedSize().frame(minHeight: 44).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
         }
     }
 

@@ -146,6 +146,9 @@ extension View {
         modifier(ProminentButton())
     }
 
+    /// For the label of a small glass button: with the button's own padding it's 44 pt to touch.
+    func touchLabel() -> some View { frame(minWidth: 24, minHeight: 30) }
+
     /// Herdr card: background fill, hairline border, radius 10-ish. Content surface (no glass).
     func herdrCard(radius: CGFloat = HM.cardRadius, focused: Bool = false) -> some View {
         self

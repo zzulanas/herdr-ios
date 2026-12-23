@@ -117,7 +117,7 @@ struct NewAgentSheet: View {
             }
             if !showAllPrograms {
                 Button { withAnimation(.smooth) { showAllPrograms = true } } label: {
-                    Label("More agents", systemImage: "chevron.down").font(HF.ui(13.5, .medium))
+                    Label("More agents", systemImage: "chevron.down").font(HF.ui(13.5, .medium)).touchLabel()
                 }
                 .buttonStyle(.glass)
                 .frame(maxWidth: .infinity)

@@ -161,13 +161,13 @@ private struct TerminalBanner: View {
                 capsule {
                     Image(systemName: "stop.circle").foregroundStyle(HC.idle)
                     Text("Ended · \(reason)")
-                    Button("Output") { controller.showHistory() }.buttonStyle(.glass).controlSize(.small)
+                    Button { controller.showHistory() } label: { Text("Output").touchLabel() }.buttonStyle(.glass)
                 }
             case .failed(let msg):
                 capsule {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(HC.blocked)
                     Text(msg).lineLimit(2)
-                    Button("Retry") { controller.retry() }.buttonStyle(.glass).controlSize(.small)
+                    Button { controller.retry() } label: { Text("Retry").touchLabel() }.buttonStyle(.glass)
                 }
             }
         }
@@ -389,7 +389,7 @@ struct KeyBar: View {
 
     private func key(_ t: String, label: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(t).font(HF.mono(14, .medium)).frame(minWidth: 40, minHeight: 38).padding(.horizontal, 4)
+            Text(t).font(HF.mono(14, .medium)).frame(minWidth: 44, minHeight: 44).padding(.horizontal, 2)
         }
         .buttonStyle(.plain)
         .foregroundStyle(HC.fg)
@@ -400,7 +400,7 @@ struct KeyBar: View {
 
     private func toggle(_ t: String, on: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(t).font(HF.mono(14, on ? .bold : .medium)).frame(minWidth: 44, minHeight: 38).padding(.horizontal, 4)
+            Text(t).font(HF.mono(14, on ? .bold : .medium)).frame(minWidth: 44, minHeight: 44).padding(.horizontal, 4)
         }
         .buttonStyle(.plain)
         .foregroundStyle(on ? HC.accentFg : HC.fg)
@@ -411,7 +411,7 @@ struct KeyBar: View {
 
     private func symbol(_ s: String, label: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: s).font(.system(size: 14, weight: .semibold)).frame(minWidth: 40, minHeight: 38)
+            Image(systemName: s).font(.system(size: 14, weight: .semibold)).frame(minWidth: 44, minHeight: 44)
         }
         .buttonStyle(.plain)
         .foregroundStyle(HC.fg)

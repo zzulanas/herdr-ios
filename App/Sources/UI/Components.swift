@@ -158,6 +158,7 @@ struct AgentRowView: View {
                 Spacer(minLength: 0)
             }
             .padding(.vertical, 6)
+            .frame(minHeight: HM.rowHeight)
             .contentShape(.rect)
             .accessibilityElement(children: .combine)
         } else {
@@ -199,7 +200,7 @@ struct AgentRowView: View {
             }
             StatusMark(attention: row.attention)
         }
-        .frame(minHeight: indent ? 38 : parentName != nil || machine != nil ? 52 : HM.rowHeight)
+        .frame(minHeight: parentName != nil || machine != nil ? 52 : HM.rowHeight)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }

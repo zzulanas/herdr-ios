@@ -30,7 +30,7 @@ struct CopyLogButton: View {
             withAnimation { copied = true }
             Task { try? await Task.sleep(for: .seconds(2)); withAnimation { copied = false } }
         } label: {
-            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc").touchLabel()
         }
         .accessibilityHint("Copies the log without addresses")
     }

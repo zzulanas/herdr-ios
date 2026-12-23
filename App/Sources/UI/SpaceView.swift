@@ -111,7 +111,7 @@ struct TabChipBar: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 3)
                 }
             }
             .scrollIndicators(.hidden)
@@ -136,10 +136,11 @@ struct TabChipBar: View {
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 34)
+            .glassEffect(glass(att, selected: isSel), in: .rect(cornerRadius: HM.chipRadius))
+            .padding(.vertical, 5)          // looks 34 pt, 44 to touch
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .contentShape(.rect(cornerRadius: HM.chipRadius))
-        .glassEffect(glass(att, selected: isSel), in: .rect(cornerRadius: HM.chipRadius))
     }
 
     private func glass(_ a: Attention, selected: Bool) -> Glass {

@@ -186,15 +186,15 @@ struct MachineForm: View {
 
     @ViewBuilder private func copyButtons(_ key: String) -> some View {
         Button { copy(key, as: "key") } label: {
-            Label(copied == "key" ? "Copied" : "Copy key", systemImage: copied == "key" ? "checkmark" : "doc.on.doc")
+            Label(copied == "key" ? "Copied" : "Copy key", systemImage: copied == "key" ? "checkmark" : "doc.on.doc").touchLabel()
         }
         Button { copy(installLine(key), as: "line") } label: {
-            Label(copied == "line" ? "Copied" : "Copy command", systemImage: copied == "line" ? "checkmark" : "terminal")
+            Label(copied == "line" ? "Copied" : "Copy command", systemImage: copied == "line" ? "checkmark" : "terminal").touchLabel()
         }
     }
 
     private func shareButton(_ key: String) -> some View {
-        ShareLink(item: key) { Image(systemName: "square.and.arrow.up") }
+        ShareLink(item: key) { Image(systemName: "square.and.arrow.up").touchLabel() }
     }
 
     private func installLine(_ key: String) -> String {
@@ -296,7 +296,7 @@ struct ConnectingView: View {
             .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 320, alignment: .leading)
             .herdrCard()
             Spacer()
-            Button("Cancel") { store.disconnect() }
+            Button { store.disconnect() } label: { Text("Cancel").touchLabel() }
                 .buttonStyle(.glass)
                 .font(HF.ui(15, .medium))
                 .padding(.bottom, 24)
@@ -383,13 +383,13 @@ struct FailureView: View {
                 }
                 // A tapped push can lead here from a machine that works: this is the way back.
                 ForEach(store.machines.filter { $0.id != store.activeMachine?.id }) { m in
-                    Button { store.connect(to: m) } label: { Label("Connect to \(m.label)", systemImage: "arrow.left.arrow.right") }
+                    Button { store.connect(to: m) } label: { Label("Connect to \(m.label)", systemImage: "arrow.left.arrow.right").touchLabel() }
                         .buttonStyle(.glass)
                         .font(HF.ui(15, .medium))
                 }
                 if store.hostKeyMismatch, let m = store.activeMachine {
                     Button(role: .destructive) { confirmForget = true } label: {
-                        Label("Forget host key", systemImage: "key.slash")
+                        Label("Forget host key", systemImage: "key.slash").touchLabel()
                     }
                     .buttonStyle(.glass)
                     .font(HF.ui(15, .medium))

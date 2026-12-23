@@ -153,7 +153,7 @@ private struct EmptyDetail: View {
         VStack(spacing: 14) {
             Image("HerdrMark").resizable().frame(width: 52, height: 52).clipShape(.rect(cornerRadius: 12)).opacity(0.9)
             Text("Pick an agent or a space").font(HF.ui(17, .medium)).foregroundStyle(HC.muted)
-            Button { nav.showNewAgent = true } label: { Label("New agent", systemImage: "plus") }
+            Button { nav.showNewAgent = true } label: { Label("New agent", systemImage: "plus").touchLabel() }
                 .buttonStyle(.glass)
                 .font(HF.ui(15, .medium))
         }
@@ -365,7 +365,7 @@ private struct EmptyHome: View {
             Text(store.phase == .connected ? "No agents running" : "Waiting for \(store.machineTitle)")
                 .font(HF.ui(16, .medium)).foregroundStyle(HC.muted)
             if store.phase == .connected {
-                Button { nav.showNewAgent = true } label: { Label("Start an agent", systemImage: "plus") }
+                Button { nav.showNewAgent = true } label: { Label("Start an agent", systemImage: "plus").touchLabel() }
                     .buttonStyle(.glass).font(HF.ui(15, .medium))
             }
         }
@@ -404,7 +404,7 @@ struct ConnectionBanner: View {
                 Text(msg).font(HF.ui(14, .medium)).foregroundStyle(HC.fg)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Retry") { store.reconnect() }.buttonStyle(.glass).font(HF.ui(14, .semibold))
+            Button { store.reconnect() } label: { Text("Retry").touchLabel() }.buttonStyle(.glass).font(HF.ui(14, .semibold))
         }
         .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 8)
         .herdrCard()
