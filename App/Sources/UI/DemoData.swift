@@ -230,7 +230,7 @@ extension AppStore {
     /// Demo send: Chat shows the prompt, the agent works for a few seconds, then answers.
     /// Lets the composer → turns → reply path run in the simulator without a box.
     func demoSend(_ address: String, text: String) async throws {
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(text.contains("slow-send") ? 6000 : 300))
         if text.contains("fail-send") { throw DemoError() }
         let now = Date()
         ChatModel.demoPost(address, [.user(text, now)])

@@ -299,7 +299,7 @@ struct ReviewAnswerBar: View {
 }
 
 /// A scroll view as high as what's in it, or as the room there is if that's less.
-private struct UpToItsContent: Layout {
+private struct UpToItsContent: SwiftUI.Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let view = subviews.first else { return .zero }
         let content = view.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))

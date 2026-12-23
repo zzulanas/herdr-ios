@@ -276,7 +276,8 @@ func allowNotifications() {
 /// Attaches a screenshot, and saves it to $SHOTS_DIR when set (prefixed with $THEME).
 func saveShot(_ app: XCUIApplication, _ name: String, in test: XCTestCase) {
     let env = ProcessInfo.processInfo.environment
-    let s = app.screenshot(), name = (env["THEME"].map { $0 + "-" } ?? "") + name
+    // On its side the app's own picture comes out cut in half.
+    let s = XCUIDevice.shared.orientation.isLandscape ? XCUIScreen.main.screenshot() : app.screenshot(), name = (env["THEME"].map { $0 + "-" } ?? "") + name
     let a = XCTAttachment(screenshot: s); a.name = name; a.lifetime = .keepAlways; test.add(a)
     if let dir = env["SHOTS_DIR"] {
         try? s.pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))

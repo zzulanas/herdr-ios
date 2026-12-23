@@ -18,7 +18,7 @@ struct SettingsView: View {
                 Section("Machines") {
                     ForEach(store.machines) { m in
                         Button { editing = m } label: { HStack(spacing: 12) {
-                            Image(systemName: "server.rack").foregroundStyle(HC.muted).frame(width: 22).accessibilityHidden(true)
+                            Image(systemName: "server.rack").font(.system(size: 17)).foregroundStyle(HC.muted).frame(width: 22).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(m.label).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg)
                                 Text(verbatim: m.places).font(HF.mono(11.5)).foregroundStyle(HC.dim)

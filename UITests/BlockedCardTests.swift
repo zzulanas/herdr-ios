@@ -267,6 +267,23 @@ final class BlockedCardTests: XCTestCase {
         XCTAssertEqual(sentCount, 1)
     }
 
+    /// The options are drawn by the app's own button style, so this taps where they are, whatever they say.
+    private func checkDisabledOptions(_ appearance: String) {
+        launch(appearance: appearance, env: ["HERDR_DEBUG_KEY_DELAY": "12"])
+        XCTAssertTrue(option(1).waitForExistence(timeout: 20), "no options")
+        answer(1)
+        XCTAssertFalse(option(3).isEnabled, "a second answer is offered")
+        shot("option-waiting-\(appearance)")
+        for n in [3, 1] { option(n).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        XCTAssertFalse(option(3).isEnabled)
+        XCTAssertEqual(sentCount, 0, "the call ended too early for this test to mean anything")
+        XCTAssertTrue(sentKeys.waitForExistence(timeout: 30), "the answer was lost")
+        sleep(14)       // a second key would take as long as the first
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'keys: '")).allElementsBoundByIndex.map(\.label), ["keys: 1"])
+    }
+    func testDisabledOptionsTakeNoTapDark() { checkDisabledOptions("dark") }
+    func testDisabledOptionsTakeNoTapLight() { checkDisabledOptions("light") }
+
     func testAnswerThatDoesNotShowSaysSo() {
         launch(env: ["HERDR_DEBUG_KEY_IGNORED": "1"])
         XCTAssertTrue(option(1).waitForExistence(timeout: 20), "no options")

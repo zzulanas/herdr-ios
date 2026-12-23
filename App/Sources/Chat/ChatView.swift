@@ -69,6 +69,8 @@ struct ChatView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
         }
+        // As high as the room there is, not as what's in it: a tall card would make its own room.
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .bottom)
         // Without the keyboard, or the card would change its layout with it.
         .background {
             Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }.ignoresSafeArea(.keyboard)
@@ -565,7 +567,8 @@ private struct BlockedCard: View {
     var body: some View {
         let waiting = AgentSend.isWaitingOnChoice(store.terminals[address]?.statusWord)
         let showing = card.showing
-        CappedScroll(maxHeight: tight ? max(150, room * 0.62) : nil, name: "card") {
+        // 160: the card's own edges and "More below", and the composer.
+        CappedScroll(maxHeight: tight ? max(120, min(room * 0.62, room - 160)) : nil, name: "card") {
             parts.onAppear { card.questionShown(showing) }
         }
         // A new question starts at its top, never scrolled down to its options.

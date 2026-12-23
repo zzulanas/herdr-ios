@@ -69,6 +69,17 @@ final class PolishTests: XCTestCase {
         sleep(1)
     }
 
+    func testSendShowsThatItsSending() {
+        launch(open: "t14")
+        let field = app.descendants(matching: .any).matching(identifier: "composer").firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap()
+        field.typeText("slow-send")
+        saveShot(app, "send-ready", in: self)
+        app.buttons["Send"].firstMatch.tap()
+        saveShot(app, "send-sending", in: self)
+        XCTAssertFalse(app.buttons["Send"].firstMatch.isEnabled, "it can be sent twice")
+    }
+
     // MARK: Largest text
 
     /// Taller than the screen: its text scrolls to the end, and its button stays.
@@ -138,15 +149,22 @@ final class PolishTests: XCTestCase {
         let sent = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'keys: '")).firstMatch
         XCTAssertTrue(question.waitForExistence(timeout: 10), line: line)
         // Down to the options of the first one, until its question is gone from view.
-        for _ in 0..<6 where question.isHittable || !first.isHittable {
-            [first, detail, question].first { $0.isHittable }?.swipeUp(velocity: .slow)
+        // By a set distance: a swipe over an option that only just shows is so short that it's a tap.
+        let frame = app.frame, bottom = app.descendants(matching: .any).matching(identifier: "card-more").firstMatch.frame.minY
+        let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: bottom - 30))
+        let top = question.frame.minY
+        func gone() -> Bool { question.frame.maxY < top + 1 }
+        for _ in 0..<6 where !gone() || !first.isHittable {
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -90)), withVelocity: .slow, thenHoldForDuration: 0.1)
         }
-        XCTAssertTrue(first.isHittable && !question.isHittable, "not scrolled down", line: line)
+        XCTAssertTrue(gone() && first.isHittable, "not scrolled down", line: line)
         if tapping { first.tap() }
         let changed = expectation(for: NSPredicate(format: "label CONTAINS 'rm -rf build dist'"), evaluatedWith: detail)
         wait(for: [changed], timeout: 40)
         XCTAssertTrue(question.isHittable, "the new question is out of sight", line: line)
-        XCTAssertFalse(first.isHittable && first.isEnabled && !question.isHittable, "it can be answered unseen", line: line)
+        // Under the bar it's blurred, and still "hittable".
+        XCTAssertGreaterThan(question.frame.minY, app.navigationBars.firstMatch.frame.maxY - 1, "the new question is under the bar", line: line)
+        XCTAssertFalse(gone() && first.isHittable && first.isEnabled, "it can be answered unseen", line: line)
         saveShot(app, "new-question-\(largest ? "xxxl" : "land")-\(dialog)", in: self)
         XCTAssertFalse(sent.exists, "a key was sent", line: line)
     }
