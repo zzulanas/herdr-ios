@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import HerdrKit
 
 /// At the bottom of a card: Approve, Comment and Terminal, then what became of the answer.
@@ -13,6 +14,7 @@ struct ReviewAnswerBar: View {
     @Environment(Navigator.self) private var nav
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var writing = false
+    @State private var copied = false
     @FocusState private var focused: Bool
 
     private var reviews: ReviewStore { store.reviews }
@@ -149,8 +151,11 @@ struct ReviewAnswerBar: View {
     private struct Status {
         var symbol: String, title: String
         var detail: String?
-        /// The person's own words, when they aren't saved anywhere else.
+        /// The comment that is saved. Untrusted like the card: shown as plain text, already checked and
+        /// limited in length by `ReviewAnswer`.
         var quote: String?
+        /// The person's own comment, which isn't saved anywhere else.
+        var dropped: String?
         var busy = false
         var again: (title: String, run: () -> Void)?
     }
@@ -168,8 +173,8 @@ struct ReviewAnswerBar: View {
                           again: card.map { card in ("Try again", { reviews.saveAgain(card, at: place) }) })
         case .notFirst:
             var s = answeredElsewhere ?? Status(symbol: "checkmark.circle", title: "Already answered")
-            s.detail = "Another answer was there first, so yours wasn't saved or sent."
-            s.quote = reply.verdict == .comment ? reply.text : nil
+            s.detail = "Another answer was there first, so your \(reply.verdict == .approve ? "approval" : "comment") wasn't saved or sent."
+            s.dropped = reply.verdict == .comment ? reply.text : nil
             return s
         case .saved, .telling:
             return Status(symbol: symbol, title: done, detail: "Saved. Telling the agent…", busy: true)
@@ -189,7 +194,7 @@ struct ReviewAnswerBar: View {
         guard let answer = reviews.answers[place] ?? nil else { return Status(symbol: "checkmark.circle", title: "Already answered") }
         let since = herdrSince(Date(timeIntervalSince1970: Double(answer.at))).map { "Answered \($0) ago. This app can't see whether the agent was told." }
         return switch answer.verdict {
-        case .approve: Status(symbol: "checkmark.circle.fill", title: "Approved", detail: since)
+        case .approve: Status(symbol: "checkmark.circle.fill", title: "Approved", detail: since, quote: answer.text.isEmpty ? nil : answer.text)
         case .comment: Status(symbol: "text.bubble.fill", title: "Commented", detail: since, quote: answer.text)
         }
     }
@@ -209,6 +214,13 @@ struct ReviewAnswerBar: View {
         }
     }
 
+    private func label(_ s: String) -> some View {
+        Text(s).font(HF.ui(13, .semibold, relativeTo: .footnote)).foregroundStyle(HC.muted).fixedSize(horizontal: false, vertical: true)
+    }
+    private func comment(_ s: String, lines: Int) -> some View {
+        Text(verbatim: s).font(HF.ui(14.5)).foregroundStyle(HC.fg).lineLimit(lines).textSelection(.enabled)
+    }
+
     private func statusPanel(_ s: Status) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -223,7 +235,23 @@ struct ReviewAnswerBar: View {
             }
             .accessibilityElement(children: .combine)
             if let quote = s.quote {
-                Text(quote).font(HF.ui(14.5)).foregroundStyle(HC.fg).lineLimit(8).textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 3) {
+                    if s.dropped != nil { label("The saved comment:") }
+                    comment(quote, lines: s.dropped == nil ? 8 : 5)
+                }
+            }
+            if let dropped = s.dropped {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        label("Your comment, not saved:")
+                        Spacer(minLength: 0)
+                        Button(copied ? "Copied" : "Copy") { UIPasteboard.general.string = dropped; copied = true }
+                            .font(HF.ui(13.5, .semibold, relativeTo: .footnote)).foregroundStyle(HC.accent)
+                            .padding(.vertical, 8).contentShape(.rect).buttonStyle(.plain)
+                            .accessibilityLabel(copied ? "Copied your comment" : "Copy your comment")
+                    }
+                    comment(dropped, lines: 5)
+                }
             }
             if s.again != nil || agent != nil {
                 HStack(spacing: 8) {

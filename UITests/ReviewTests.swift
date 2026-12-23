@@ -265,6 +265,7 @@ final class ReviewTests: XCTestCase {
         // A tap on the bar reached a picture that had scrolled under it, and was lost.
         XCTAssertLessThanOrEqual(app.scrollViews.firstMatch.frame.maxY, app.buttons["Approve"].frame.minY, "the card runs under the bar")
         let shown = value(compare(app))
+        XCTAssertFalse(shown.isEmpty, "no picture under test")
         app.buttons["Approve"].tap()
         XCTAssertTrue(text(app, "The agent has been told").waitForExistence(timeout: 10))
         XCTAssertEqual(value(compare(app)), shown, "the tap also swapped the picture")
@@ -309,9 +310,37 @@ final class ReviewTests: XCTestCase {
         let app = launchToAnswer("elsewhere")
         write("Ship it", app)
         app.buttons["review-send"].tap()
-        XCTAssertTrue(text(app, "Another answer was there first").waitForExistence(timeout: 10))
-        XCTAssertTrue(text(app, "Ship it").exists, "the comment that wasn't saved is lost")
+        XCTAssertTrue(text(app, "so your comment wasn't saved or sent").waitForExistence(timeout: 10))
+        // Theirs under its label, then yours under its own: "Ship it" must not look like the answer that counts.
+        let inOrder = ["Commented", "The saved comment:", "Looks good, but wait for Monday.", "Your comment, not saved:", "Ship it"].map { text(app, $0) }
+        for e in inOrder { XCTAssertTrue(e.exists, "\(e) isn't shown") }
+        let tops = inOrder.map(\.frame.minY)
+        XCTAssertEqual(tops, tops.sorted(), "a text is under the wrong label")
         saveShot(app, "answer-elsewhere", in: self)
+        app.buttons["Copy your comment"].tap()
+        XCTAssertTrue(app.buttons["Copied your comment"].waitForExistence(timeout: 5))
+        XCTAssertEqual(reached("saved"), [])
+        XCTAssertEqual(reached("typed"), [])
+    }
+
+    func testApprovedButTheyCommentedFirst() {
+        let app = launchToAnswer("elsewhere")
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text(app, "so your approval wasn't saved or sent").waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, "Looks good, but wait for Monday.").exists, "their comment isn't shown")
+        XCTAssertTrue(text(app, "Commented").exists)
+        XCTAssertFalse(text(app, "Your comment").exists)
+        saveShot(app, "answer-elsewhere-commented", in: self)
+        XCTAssertEqual(reached("typed"), [])
+    }
+
+    func testBothApproved() {
+        let app = launchToAnswer("elsewhere-approved")
+        app.buttons["Approve"].tap()
+        XCTAssertTrue(text(app, "so your approval wasn't saved or sent").waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, "Approved").exists)
+        XCTAssertFalse(text(app, "comment:").exists || text(app, "not saved:").exists, "there is no comment to show")
+        saveShot(app, "answer-both-approved", in: self)
         XCTAssertEqual(reached("saved"), [])
         XCTAssertEqual(reached("typed"), [])
     }
@@ -426,19 +455,21 @@ final class ReviewTests: XCTestCase {
 
     /// What became of an answer is read on the phone only, so it has to fit at any text size.
     private func expectLarge(_ answer: String, _ expected: String, _ shot: String, open: String = "review:change", comment: String? = nil,
-                             button: String? = nil, line: UInt = #line) {
+                             also: [String] = [], button: String? = nil, line: UInt = #line) {
         try? FileManager.default.removeItem(at: log)
         let app = launch("1", open: open, args: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"],
                          env: ["HERDR_DEMO_ANSWER": answer, "HERDR_DEMO_ANSWER_LOG": log.path])
         XCTAssertTrue(app.buttons["Approve"].waitForExistence(timeout: 10), "no Approve", line: line)
         if let comment { write(comment, app); app.buttons["review-send"].tap() } else { app.buttons["Approve"].tap() }
-        let status = text(app, expected)
-        XCTAssertTrue(status.waitForExistence(timeout: 10), "\(expected) isn't shown", line: line)
+        XCTAssertTrue(text(app, expected).waitForExistence(timeout: 10), "\(expected) isn't shown", line: line)
         sleep(1)
         saveShot(app, "large-answer-\(shot)", in: self)
         let window = app.windows.firstMatch.frame, bar = app.navigationBars.firstMatch.frame
-        XCTAssertGreaterThan(status.frame.minY, bar.maxY, "it runs off the top", line: line)
-        XCTAssertLessThan(status.frame.maxY, window.maxY, "it runs off the bottom", line: line)
+        for s in [expected] + also {
+            let part = text(app, s).frame
+            XCTAssertGreaterThan(part.minY, bar.maxY, "\(s) runs off the top", line: line)
+            XCTAssertLessThan(part.maxY, window.maxY, "\(s) runs off the bottom", line: line)
+        }
         if let button { XCTAssertTrue(app.buttons[button].isHittable, "\(button) can't be tapped", line: line) }
         app.terminate()
     }
@@ -451,7 +482,8 @@ final class ReviewTests: XCTestCase {
     }
 
     func testLargeTextWhenAnAnswerIsUnsure() {
-        expectLarge("elsewhere", "Another answer was there first", "elsewhere", comment: "Ship it, but only after the release notes are done.")
+        expectLarge("elsewhere", "Another answer was there first", "elsewhere", comment: "Ship it, but only after the release notes are done.",
+                    also: ["Looks good, but wait for Monday.", "Your comment, not saved:", "Ship it, but only"], button: "review-terminal")
         expectLarge("no-reply", "may or may not have been told", "no-reply")
         expectLarge("save-no-reply", "This may not be saved", "save-no-reply", button: "Try again")
         expectLarge("", "to read your comment", "commented", comment: "Wait for Monday")
