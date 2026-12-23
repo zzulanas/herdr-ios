@@ -110,7 +110,7 @@ import Testing
         ] {
             let n = log.begin(.retry, host: "100.64.0.10", port: 22, network: nil)
             log.checked(.init(end: end, took: 0.14), 0, for: n)
-            #expect(log.text(header: "", masked: false).contains("Network framework: \(words) | no path"), "\(words)")
+            #expect(log.text(header: "", masked: false).contains("Network framework: \(words) | path not known"), "\(words)")
         }
     }
 

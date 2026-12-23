@@ -1121,7 +1121,9 @@ final class AppStore {
         guard gen == generation, let a = attempt else { return }
         let after = date.timeIntervalSince(a.start)
         switch e {
-        case .dialling(let i): connectionLog.dialled(i, for: a.id, after: after)
+        case .dialling(let i):
+            connectionLog.dialled(i, for: a.id, after: after)
+            if let to = race?.addresses[i] { logWay(to: to, i, entry: a.id) }
         case .won(let i):       // the machine showed its host key
             connectionLog.ended(i, .won, for: a.id, after: after)
             mark(.key, gen: gen, at: date)
@@ -1135,6 +1137,22 @@ final class AppStore {
         attempt = nil
         connectionLog.end(outcome, for: a.id, after: Date().timeIntervalSince(a.start))
         saveLog()
+    }
+
+    /// How the address is dialled, in kinds: directly or not, by which way out, and what the system's
+    /// lookup makes of it. Also when it works: that is how the log shows what the lookup would have
+    /// done. Beside the attempt, which doesn't wait for it.
+    private func logWay(to address: MachineAddress, _ route: Int, entry: Int) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            if let direct = DialTarget.direct(address.host, port: address.port) {
+                let from = direct.wayOut()
+                Task { @MainActor in self?.connectionLog.dialledDirectly(route, from: from, for: entry); self?.saveLog() }
+            }
+            // Only an address can be translated, and a name's lookup can take long.
+            guard DialTarget.literal(address.host, port: address.port) != nil else { return }
+            let found = DialTarget.kinds(of: address.host, port: address.port)
+            Task { @MainActor in self?.connectionLog.lookedUp(route, found, for: entry); self?.saveLog() }
+        }
     }
 
     /// Does Network framework get an answer where our sockets got none? Only for the log: the retry

@@ -194,7 +194,31 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
         public var retryIn: TimeInterval?
         /// After no answer: what a second try through Network framework got.
         public var check: Check?
+        /// By address, as the lookups came back.
+        public var lookups: [Lookup]?
+        /// The addresses that were dialled without the lookup.
+        public var directs: [Direct]?
     }
+    /// An address dialled as it is, and where a connection to it leaves the phone at that moment.
+    /// nil: there is no way. So a missing tunnel differs from a silent one.
+    public struct Direct: Codable, Equatable, Sendable {
+        public var route: Int
+        public var from: Exit?
+    }
+    /// What the system's lookup made of one address, in its order.
+    public struct Lookup: Codable, Equatable, Sendable {
+        public var route: Int
+        public var found: [Found]
+    }
+    public struct Found: Codable, Equatable, Sendable {
+        public var ipv6: Bool
+        /// An IPv4 address went in and this came out: it leads to the carrier's translator.
+        public var translated: Bool
+        /// Where a connection to it would leave the phone. nil: there is no way.
+        public var from: Exit?
+    }
+    /// The kind of interface a socket's own address belongs to.
+    public enum Exit: String, Codable, Sendable { case tunnel, cellular, lan, loopback, other }
     /// What an `AnswerProbe` found. Numbers and kinds only.
     public struct Check: Codable, Equatable, Sendable {
         public enum End: Codable, Equatable, Sendable {
@@ -309,6 +333,20 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
         }
     }
 
+    public mutating func dialledDirectly(_ route: Int, from: Exit?, for id: Int) {
+        edit(id) {
+            guard route == 0 || $0.routes?.indices.contains(route) == true, $0.directs?.contains(where: { $0.route == route }) != true else { return }
+            $0.directs = ($0.directs ?? []) + [Direct(route: route, from: from)]
+        }
+    }
+
+    public mutating func lookedUp(_ route: Int, _ found: [Found], for id: Int) {
+        edit(id) {
+            guard route == 0 || $0.routes?.indices.contains(route) == true, $0.lookups?.contains(where: { $0.route == route }) != true else { return }
+            $0.lookups = ($0.lookups ?? []) + [Lookup(route: route, found: found)]
+        }
+    }
+
     /// Addresses that mean the same machine everywhere, but showed another host key in its latest attempt.
     public func otherKeys(of machine: UUID) -> [String] {
         (entries.last { $0.machine == machine }?.routes ?? [])
@@ -345,6 +383,10 @@ extension ConnectionLog.Entry {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "MM-dd HH:mm:ss"
+        func at(_ route: Int) -> String {       // with a single address there's nothing to tell apart
+            guard let routes, routes.indices.contains(route) else { return "" }
+            return " at " + Self.place(routes[route].host, routes[route].port, masked: masked)
+        }
         var line = "#\(id) \(f.string(from: date)) \(trigger.words)"
         if let n = network {
             let kind = !n.satisfied ? "no network" : n.wifi && n.cellular ? "Wi-Fi + cellular" : n.wifi ? "Wi-Fi" : n.cellular ? "cellular" : "other network"
@@ -357,6 +399,12 @@ extension ConnectionLog.Entry {
         } else {
             line += "\n  " + ([Self.place(host, port, masked: masked)] + marks).joined(separator: ", ")
         }
+        for d in (directs ?? []).sorted(by: { $0.route < $1.route }) {
+            line += "\n  dialled directly" + at(d.route) + ": " + (d.from.map { "by \($0.words)" } ?? "no way out")
+        }
+        for l in (lookups ?? []).sorted(by: { $0.route < $1.route }) {
+            line += "\n  lookup" + at(l.route) + ": " + (l.found.isEmpty ? "nothing" : l.found.map(\.words).joined(separator: "; "))
+        }
         switch outcome {
         case .connected: line += "\n  connected in \(Self.seconds(took ?? 0))"
         case .failed(let why):
@@ -366,11 +414,7 @@ extension ConnectionLog.Entry {
         case nil: line += "\n  in progress"
         }
         if let check {
-            line += "\n  Network framework"
-            if let routes, routes.indices.contains(check.route) {
-                line += " at " + Self.place(routes[check.route].host, routes[check.route].port, masked: masked)
-            }
-            line += ": " + check.words(Self.seconds(check.took))
+            line += "\n  Network framework" + at(check.route) + ": " + check.words(Self.seconds(check.took))
         }
         return line
     }
@@ -397,6 +441,7 @@ extension ConnectionLog.Entry {
 
 extension ConnectionLog.Check {
     func words(_ took: String) -> String {
+        let path = interfaces.isEmpty ? "path not known" : "path: " + interfaces.map(\.words).joined(separator: ", ")
         let result = switch end {
         case .answered: "answered after \(took)"
         case .refused: "TCP refused after \(took)"
@@ -404,8 +449,25 @@ extension ConnectionLog.Check {
         case .stopped: "no answer yet when stopped after \(took)"
         case .failed(let p): "failed after \(took), \(p.words)"
         }
-        let path = interfaces.isEmpty ? "no path" : "path: " + interfaces.map(\.words).joined(separator: ", ")
         return result + " | " + path + (waiting.map { " | last waiting error: \($0.words)" } ?? "")
+    }
+}
+
+extension ConnectionLog.Found {
+    var words: String {
+        (translated ? "IPv4 turned into IPv6" : ipv6 ? "IPv6" : "IPv4") + (from.map { " by \($0.words)" } ?? ", no way out")
+    }
+}
+
+extension ConnectionLog.Exit {
+    var words: String {
+        switch self {
+        case .tunnel: "tunnel"
+        case .cellular: "cellular"
+        case .lan: "Wi-Fi or cable"
+        case .loopback: "loopback"
+        case .other: "another interface"
+        }
     }
 }
 
