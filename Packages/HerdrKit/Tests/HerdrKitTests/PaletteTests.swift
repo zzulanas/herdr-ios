@@ -31,7 +31,7 @@ final class PaletteTests: XCTestCase {
         let bubble = ["canvas", "accent@0.16"], question = ["canvas", "blocked@0.12"]
         return [
             // Plain text
-            Pair("foreground", on: ["canvas"], used: "titles, Chat"),
+            Pair("foreground", on: ["canvas"], used: "titles, Chat, the current page dot"),
             Pair("foreground", on: ["background"], used: "names in cards (Home, New agent, connect form)"),
             Pair("foreground", on: selectedRow, used: "Home: the selected row on iPad"),
             Pair("foreground", on: pressedRow, used: "Home: a pressed row"),

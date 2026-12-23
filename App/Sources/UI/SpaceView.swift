@@ -62,8 +62,10 @@ struct SpaceView: View {
                                 .tag(i)
                         }
                     }
-                    .tabViewStyle(.page(indexDisplayMode: tab.panes.count > 1 ? .always : .never))
-                    .indexViewStyle(.page(backgroundDisplayMode: .interactive))
+                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    .overlay(alignment: .bottom) {
+                        if tab.panes.count > 1 { PageDots(count: tab.panes.count, index: $paneIndex) }
+                    }
                     .id(tab.id)
                 }
             } else {
@@ -90,6 +92,28 @@ struct SpaceView: View {
             }
         }
         .onAppear { store.selectedSpaceID = space.id }
+    }
+}
+
+/// The system's page dots are white, which can't be seen on Paper.
+private struct PageDots: View {
+    var count: Int
+    @Binding var index: Int
+
+    var body: some View {
+        HStack(spacing: 9) {
+            ForEach(0..<count, id: \.self) { i in
+                Circle().fill(i == index ? HC.fg : HC.idle).frame(width: 7, height: 7)
+            }
+        }
+        .frame(height: 44)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Pane")
+        .accessibilityValue("\(index + 1) of \(count)")
+        .accessibilityAdjustableAction { d in
+            withAnimation { index = min(max(index + (d == .increment ? 1 : -1), 0), count - 1) }
+        }
+        .accessibilityIdentifier("page-dots")
     }
 }
 
