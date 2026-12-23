@@ -100,7 +100,7 @@ struct ModSheetView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Done", systemImage: "checkmark") { dismiss() }
+                        Button("Done", systemImage: "checkmark") { dismiss() }.herdrProminent()
                     }
                 }
         }

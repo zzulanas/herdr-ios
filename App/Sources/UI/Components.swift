@@ -35,6 +35,7 @@ struct StatusMark: View {
                     .foregroundStyle(HC.blocked)
                     .frame(width: 15, height: 15)
                     .background(HC.blocked.opacity(0.15), in: .rect(cornerRadius: 4))
+                    .background(HC.background, in: .rect(cornerRadius: 4))      // not the row's selection
             } else {
                 Text("Needs you")
                     .font(HF.ui(11, .semibold, relativeTo: .caption))
@@ -42,6 +43,7 @@ struct StatusMark: View {
                     .padding(.horizontal, 6)
                     .frame(height: 19)
                     .background(HC.blocked.opacity(0.15), in: .rect(cornerRadius: 5))
+                    .background(HC.background, in: .rect(cornerRadius: 5))
                     .fixedSize()
             }
         case .done:

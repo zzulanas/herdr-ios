@@ -107,7 +107,7 @@ struct MachineForm: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
             }
-            .buttonStyle(.glassProminent)
+            .herdrProminent()
             .controlSize(.large)
             .disabled(machine.host.trimmingCharacters(in: .whitespaces).isEmpty || machine.user.isEmpty)
             .padding(.top, 22)
@@ -353,12 +353,12 @@ struct FailureView: View {
                             .buttonStyle(.glass)
                         if let k = store.newKey {
                             Button { store.trust(k) } label: { Label("Trust", systemImage: "checkmark.shield").padding(.horizontal, 8) }
-                                .buttonStyle(.glassProminent)
+                                .herdrProminent()
                         } else {
                             Button { store.reconnect() } label: {
                                 Label(store.phase == .idle ? "Connect" : "Retry", systemImage: "arrow.clockwise").padding(.horizontal, 8)
                             }
-                            .buttonStyle(.glassProminent)
+                            .herdrProminent()
                         }
                     }
                     .font(HF.ui(15.5, .semibold))

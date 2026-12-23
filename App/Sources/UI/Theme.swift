@@ -50,6 +50,7 @@ extension Color {
 // MARK: Semantic colors (dynamic; no environment plumbing needed)
 
 /// Herdr design tokens as SwiftUI colors. They resolve per color scheme.
+/// Text in a color, or on a background, that PaletteTests doesn't list yet: add the pair there.
 enum HC {
     static let background = Color(uiColor: .herdr("background"))
     static let canvas = Color(uiColor: .herdr("canvas"))
@@ -140,6 +141,11 @@ enum HM {
 // MARK: Small shared styles
 
 extension View {
+    /// The main button. The system writes on it in white, which can't be read on Graphite's pale accent.
+    func herdrProminent() -> some View {
+        modifier(ProminentButton())
+    }
+
     /// Herdr card: background fill, hairline border, radius 10-ish. Content surface (no glass).
     func herdrCard(radius: CGFloat = HM.cardRadius, focused: Bool = false) -> some View {
         self
@@ -150,6 +156,13 @@ extension View {
     /// Section header: 11.5 medium dim, sentence case.
     func herdrSectionHeader() -> some View {
         self.font(HF.ui(12.5, .medium, relativeTo: .footnote)).foregroundStyle(HC.dim)
+    }
+}
+
+private struct ProminentButton: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    func body(content: Content) -> some View {
+        content.buttonStyle(.glassProminent).foregroundStyle(enabled ? HC.accentFg : HC.muted)
     }
 }
 
