@@ -70,6 +70,14 @@ public struct AttentionTracker: Codable, Equatable, Sendable {
         return nil
     }
 
+    /// Whether an agent's changes are for the person at all. Sub-agents report to their parent,
+    /// and an agent of this core in no tab was parked. One on another machine is in no tab here
+    /// either, so there it only has to be known: what it said before we heard of it isn't news.
+    public static func mayAlert(_ t: TerminalRecord, placed: Bool, known: Bool) -> Bool {
+        guard t.parent == nil else { return false }
+        return placed || (known && AgentAddress(t.address).machine != nil)
+    }
+
     /// Restores a saved tracker against the current records: `seen` carries
     /// over only when the word is unchanged; a turn that grew while away and
     /// ended not busy counts as an unseen finish.

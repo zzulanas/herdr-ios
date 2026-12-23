@@ -1,0 +1,103 @@
+import Foundation
+
+/// An agent someone asked to see: a tapped push, or an alert in the app. `t4` exists on every
+/// machine, so it carries the core it was said by, and waits until that core can be reached.
+public struct PendingOpen: Equatable, Sendable {
+    /// The id of the core that `address` is from. Nil: a notifier before 2.0.0 sent it.
+    public let core: String?
+    /// What that core calls itself, to show.
+    public let name: String?
+    public let address: String
+
+    public init(core: String?, name: String? = nil, address: String) {
+        self.core = core.flatMap { $0.isEmpty ? nil : $0 }
+        self.name = name.flatMap { $0.isEmpty ? nil : $0 }
+        self.address = address
+    }
+
+    /// From a push's `userInfo`: `"herdr": {"t": address, "core": core id, "name": machine name}`.
+    public init?(push userInfo: [AnyHashable: Any]) {
+        guard let h = userInfo["herdr"] as? [String: Any], let t = h["t"] as? String, !t.isEmpty else { return nil }
+        self.init(core: h["core"] as? String, name: h["name"] as? String, address: t)
+    }
+
+    /// What the app knows when it decides.
+    public struct Situation: Equatable, Sendable {
+        public var machines: [MachineConfig]
+        public var active: UUID?
+        /// The core whose terminals the app holds, also while it is reconnecting. Nil: none yet.
+        public var core: String?
+        public var connected: Bool
+        /// The addresses it lists.
+        public var terminals: Set<String>
+        /// The machines that core has added: core id -> its name for them. Nil: not asked yet.
+        public var listed: [String: String]?
+
+        public init(machines: [MachineConfig], active: UUID?, core: String?, connected: Bool,
+                    terminals: Set<String>, listed: [String: String]? = nil) {
+            self.machines = machines; self.active = active; self.core = core; self.connected = connected
+            self.terminals = terminals; self.listed = listed
+        }
+    }
+
+    public enum Step: Equatable, Sendable {
+        /// Show this address on the active machine.
+        case open(String)
+        /// Nothing can be said before the active machine is connected.
+        case wait
+        /// Ask the connected core which machines it has added, then decide again.
+        case askForMachines
+        /// It's on another saved machine: connect to that one, then decide again.
+        case connect(UUID)
+        /// The right core is connected and doesn't list this address.
+        case missing(String)
+        /// No saved machine is known to be this core. `unsure`: some haven't connected since
+        /// the app began to remember core ids, so it may be one of those.
+        case unknownMachine(unsure: Bool)
+    }
+
+    /// Never answers with an address on a core other than the one it was said by.
+    public func next(_ s: Situation) -> Step {
+        guard let core else { return s.core == nil ? .wait : .open(address) }
+        if s.core == core {
+            if s.terminals.contains(address) { return .open(address) }
+            return s.connected ? .missing(address) : .wait
+        }
+        var there: String?     // where the connected core has it, if it does
+        // An address that already names a machine can't be reached through a second one.
+        if s.connected, AgentAddress(address).machine == nil {
+            guard let listed = s.listed else { return .askForMachines }
+            there = listed[core].map { AgentAddress(machine: $0, local: address).description }
+            if let there, s.terminals.contains(there) { return .open(there) }
+        }
+        let known = s.machines.filter { $0.coreID == core }
+        if let m = known.first(where: { $0.id == s.active }) ?? known.first {
+            // Active, and connected to another core: its new id is about to be saved.
+            return m.id == s.active ? .wait : .connect(m.id)
+        }
+        if let there { return .missing(there) }
+        return s.connected ? .unknownMachine(unsure: s.machines.contains { $0.coreID == nil }) : .wait
+    }
+
+    /// What the core's answer to `terminal.get` for a `missing` address means.
+    public enum Lookup: Equatable, Sendable { case there, gone, unreachable, noAnswer }
+    public static func lookup(_ error: Error?) -> Lookup {
+        guard let error else { return .there }
+        switch (error as? HerdrError)?.kind {
+        case "not_found": return .gone
+        case "lost", "closed", "timeout", "not_connected": return .noAnswer
+        default: return .unreachable
+        }
+    }
+}
+
+extension HerdrClient {
+    /// `machine.list`'s reply: core id -> this core's name for it.
+    public static func listedMachines(_ reply: JSONValue) -> [String: String] {
+        var out: [String: String] = [:]
+        for m in reply["machines"].array ?? [] {
+            if let id = m["id"].string, let name = m["name"].string, !id.isEmpty, !name.isEmpty { out[id] = name }
+        }
+        return out
+    }
+}
