@@ -124,8 +124,8 @@ private struct ToastCapsule: View {
 
     private var icon: String {
         switch toast.level {
-        case "error": "exclamationmark.triangle.fill"
-        case "warning", "blocked": "hand.raised.fill"
+        case "error", "warning": "exclamationmark.triangle.fill"
+        case "blocked": "hand.raised.fill"          // an agent needs you
         case "success", "done": "checkmark.circle.fill"
         default: "bell.fill"
         }

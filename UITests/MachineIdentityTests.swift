@@ -44,7 +44,11 @@ final class MachineIdentityTests: XCTestCase {
             .matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", name, "· " + address)).firstMatch.waitForExistence(timeout: timeout)
     }
     private var anyAgentOpen: Bool { app.descendants(matching: .any)["composer"].exists }
-    private func shot(_ name: String) { saveShot(app, name, in: self) }
+    /// `moving`: what it shows is gone soon; otherwise the screen gets a second to settle.
+    private func shot(_ name: String, moving: Bool = false) {
+        if !moving { sleep(1) }
+        saveShot(app, name, in: self)
+    }
 
     // MARK: The right agent
 
@@ -65,7 +69,7 @@ final class MachineIdentityTests: XCTestCase {
         launch(tap: payload("t15", core: Self.other, name: "other-box"))
         leaveAndTap()
         XCTAssertTrue(app.staticTexts["Connecting to other-box"].waitForExistence(timeout: 5), "it doesn't say which machine it goes to")
-        shot("tap-other-machine-connecting")
+        shot("tap-other-machine-connecting", moving: true)
         XCTAssertTrue(isOpen("Nightly backup check", "t15"))
         shot("tap-other-machine")
         app.navigationBars.buttons.element(boundBy: 0).tap()
