@@ -85,7 +85,7 @@ final class ChatModel {
         for _ in 0..<4 {   // follow "more" a few times on a big backlog
             do {
                 let r = try await store.exec(argv: ["python3", "-c", TranscriptScript.source, pid, argv, session, String(offset)],
-                                             cwd: nil, on: nil, timeout: 20, input: nil)
+                                             cwd: nil, on: AgentAddress(address).machine, timeout: 20, input: nil)
                 guard r.code == 0 else {
                     let err = String(decoding: r.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                     let why = err.isEmpty ? "Couldn't read the conversation." : String(err.suffix(300))

@@ -48,7 +48,7 @@ struct RootView: View {
         .onChange(of: editingMachine) { formEdited = false }
         // The form would cover what the person came for: the agent a push opens, or a
         // connection that came back by itself. With edits in it, it stays.
-        .onChange(of: store.pendingOpen) { _, a in if a != nil, !formEdited { editingMachine = false } }
+        .onChange(of: store.taps) { if !formEdited { editingMachine = false } }
         .onChange(of: store.phase) { _, p in if p == .connected, !formEdited { editingMachine = false } }
         .overlay(alignment: .top) { ToastOverlay() }
         .sensoryFeedback(trigger: alertingCount) { old, new in new > old ? .warning : nil }
@@ -88,7 +88,7 @@ struct ToastOverlay: View {
                         .onTapGesture {
                             withAnimation(.smooth) { store.toasts.removeAll { $0.id == toast.id } }
                             // An agent alert opens that agent.
-                            if let a = toast.address { store.pendingOpen = a }
+                            if let a = toast.address { store.open(PendingOpen(core: toast.core, address: a)) }
                         }
                         .accessibilityAddTraits(toast.address != nil ? .isButton : [])
                         .accessibilityHint(toast.address != nil ? "Opens the agent" : "")
@@ -110,7 +110,7 @@ private struct ToastCapsule: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(toast.title).font(HF.ui(14.5, .semibold)).foregroundStyle(HC.fg).lineLimit(1)
                 if let body = toast.body, !body.isEmpty {
-                    Text(body).font(HF.ui(12.5)).foregroundStyle(HC.muted).lineLimit(2)
+                    Text(body).font(HF.ui(12.5)).foregroundStyle(HC.muted).lineLimit(toast.level == "warning" ? 4 : 2)     // a warning says what to do, at its end
                 }
             }
             Spacer(minLength: 0)
@@ -124,8 +124,8 @@ private struct ToastCapsule: View {
 
     private var icon: String {
         switch toast.level {
-        case "error": "exclamationmark.triangle.fill"
-        case "warning", "blocked": "hand.raised.fill"
+        case "error", "warning": "exclamationmark.triangle.fill"
+        case "blocked": "hand.raised.fill"          // an agent needs you
         case "success", "done": "checkmark.circle.fill"
         default: "bell.fill"
         }

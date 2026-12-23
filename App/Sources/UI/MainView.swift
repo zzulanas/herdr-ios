@@ -64,16 +64,24 @@ struct MainView: View {
         }
         .sheet(isPresented: $nav.showSettings) { SettingsView() }
         .sheet(item: $nav.modSheet) { mod in ModFullSheet(mod: mod) }
-        .onChange(of: store.pendingOpen, initial: true) { _, a in
+        // Whatever a tap leads to, the agent or why it can't be opened, isn't under a sheet.
+        .onChange(of: store.taps) { closeSheets() }
+        // Another core answered at this address: the same terminal names mean other agents there.
+        .onChange(of: store.hello?.coreID) { old, new in
+            if let old, let new, old != new { closeSheets(); nav.path = []; nav.selection = nil }
+        }
+        .onChange(of: store.opening, initial: true) { _, a in
             guard let a else { return }
-            store.pendingOpen = nil
-            nav.showNewAgent = false; nav.showSettings = false; nav.modSheet = nil
+            store.opening = nil
+            closeSheets()
             if nav.split ? nav.selection != .terminal(a) : nav.path.last != .terminal(a) { nav.open(.terminal(a)) }
         }
         #if DEBUG
         .task(id: store.spaces.isEmpty) { debugOpen() }
         #endif
     }
+
+    private func closeSheets() { nav.showNewAgent = false; nav.showSettings = false; nav.modSheet = nil }
 
     #if DEBUG
     /// Launch-time navigation for verification without taps:
@@ -313,7 +321,7 @@ struct TerminalRowView: View {
             ProgramIcon(program: store.programKey(of: record.address), size: 18)
             VStack(alignment: .leading, spacing: 1) {
                 Text(store.displayName(of: record.address)).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg).lineLimit(1)
-                Text(store.tildePath(record.cwd)).font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.dim).lineLimit(1)
+                Text(store.tildePath(record.cwd, on: record.address)).font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.dim).lineLimit(1)
             }
             Spacer(minLength: 6)
             Text(record.address).font(HF.mono(11)).foregroundStyle(HC.dim)

@@ -14,6 +14,12 @@ struct NotificationSection: View {
     private var notifier: NotifierCheck.State { check.state }
     @Binding var showSetup: Bool
     @State private var testing = false
+    @State private var confirmUpdate = false
+    @State private var updating = false
+    /// With the core it happened on: the machine may change meanwhile.
+    @State private var updateError: (core: String?, text: String)?
+
+    private var isInstalled: Bool { [.noKey, .stopped, .running].contains(notifier) }
 
     var body: some View {
         Section {
@@ -26,6 +32,23 @@ struct NotificationSection: View {
                 ok: push.registered(on: store.activeMachine))
             row("Notifier on \(store.machineTitle)", value: notifierText, ok: notifier == .running)
                 .onChange(of: store.phase == .connected, initial: true) { check.start(store) }
+            if isInstalled {
+                row("Notifier version", value: check.version?.description ?? "Unknown", ok: false)
+                if updating || NotifierVersion.offersUpdate(installed: check.version, bundled: NotifierInstaller.bundled) {
+                    Button { confirmUpdate = true } label: {
+                        HStack { Text("Update on \(store.machineTitle)…"); if updating { Spacer(); ProgressView() } }
+                    }
+                    .disabled(updating || store.phase != .connected)
+                    .confirmationDialog("Update the notifier on \(store.machineTitle)?", isPresented: $confirmUpdate, titleVisibility: .visible) {
+                        Button("Update") { update() }
+                    } message: {
+                        Text("Replaces the script with version \(NotifierInstaller.bundled?.description ?? "") and restarts it. Your key and settings stay.")
+                    }
+                }
+                if let updateError, updateError.core == store.hello?.coreID {
+                    Label(updateError.text, systemImage: "exclamationmark.triangle.fill").foregroundStyle(HC.blocked).font(HF.ui(13.5))
+                }
+            }
             if push.authorization == .denied {
                 Button("Allow in iOS Settings") {
                     if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
@@ -79,6 +102,22 @@ struct NotificationSection: View {
         }
     }
 
+    private func update() {
+        updating = true
+        updateError = nil
+        let box = NotifierInstaller(store: store), core = store.hello?.coreID
+        Task {
+            do {
+                try await box.putScript()
+                try await box.restart()
+            } catch {
+                updateError = (core, "Update failed: \(error.localizedDescription)")
+            }
+            await check.start(store)?.value
+            updating = false
+        }
+    }
+
     private func test() {
         testing = true
         Task {
@@ -103,30 +142,39 @@ final class NotifierCheck {
     enum State: Equatable { case unknown, checkFailed, notInstalled, noKey, stopped, running }
     /// `unknown` while connected means a check is running.
     private(set) var state = State.unknown
+    /// The installed script's; nil when it has none (from before 2.0.0). Read by the same check.
+    private(set) var version: NotifierVersion?
     @ObservationIgnored private var task: Task<Void, Never>?
 
-    func start(_ store: AppStore) {
+    @discardableResult
+    func start(_ store: AppStore) -> Task<Void, Never>? {
         task?.cancel()
         task = nil
         if state == .checkFailed || store.phase != .connected { state = .unknown }
-        guard store.phase == .connected else { return }
+        guard store.phase == .connected else { return nil }
         task = Task { [weak self] in
-            let result = await Self.ask(store)
+            let (result, version) = await Self.ask(store)
             guard !Task.isCancelled else { return }
+            self?.version = version
             self?.state = store.phase == .connected ? result : .unknown
         }
+        return task
     }
 
-    private static func ask(_ store: AppStore) async -> State {
-        let script = #"d="$HOME/.config/herdr-ios"; [ -f "$d/herdr-notify.py" ] || { echo none; exit 0; }; [ -f "$d/apns.json" ] || { echo nokey; exit 0; }; if systemctl --user is-active --quiet herdr-notify 2>/dev/null || pgrep -f herdr-notify.py >/dev/null; then echo running; else echo stopped; fi"#
+    private static func ask(_ store: AppStore) async -> (State, NotifierVersion?) {
+        // The version is read, never asked for: a script from before 2.0.0 ignores --version and runs.
+        // `[h]` and `$n.py` keep pgrep from finding this very shell by its command line.
+        let script = #"d="$HOME/.config/herdr-ios"; n=herdr-notify; [ -f "$d/$n.py" ] || { echo none; exit 0; }; if [ ! -f "$d/apns.json" ]; then echo nokey; elif systemctl --user is-active --quiet herdr-notify 2>/dev/null || pgrep -f "[h]erdr-notify\.py" >/dev/null; then echo running; else echo stopped; fi; grep '^VERSION' "$d/$n.py" || :"#
         guard let r = try? await store.exec(argv: ["sh", "-c", script], cwd: nil, on: nil, timeout: 10, input: nil),
-              r.code == 0, !r.timedOut else { return .checkFailed }
-        return switch String(decoding: r.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) {
+              r.code == 0, !r.timedOut else { return (.checkFailed, nil) }
+        let out = String(decoding: r.stdout, as: UTF8.self)
+        let state: State = switch out.split(whereSeparator: \.isNewline).first {
         case "running": .running
         case "stopped": .stopped
         case "nokey": .noKey
         default: .notInstalled
         }
+        return (state, NotifierVersion(script: out))
     }
 }
 
@@ -200,9 +248,8 @@ struct NotifierSetup: View {
     }
 
     private func install() {
-        guard let keyPEM, let script = Bundle.main.url(forResource: "herdr-notify", withExtension: "py").flatMap({ try? Data(contentsOf: $0) }) else {
-            error = "The notifier script is missing from the app."; return
-        }
+        guard let keyPEM else { return }
+        let box = NotifierInstaller(store: store)
         error = nil
         let apns: [String: Any] = ["key_id": keyID.text, "team_id": teamID, "bundle_id": Bundle.main.bundleIdentifier ?? "",
                                    "key_path": "~/.config/herdr-ios/AuthKey.p8"]
@@ -223,17 +270,17 @@ struct NotifierSetup: View {
         Task {
             do {
                 step = "Key"
-                try await put("AuthKey.p8", Data(keyPEM.utf8), mode: "600")
+                try await box.put("AuthKey.p8", Data(keyPEM.utf8), mode: "600")
                 step = "Config"
-                try await put("apns.json", try JSONSerialization.data(withJSONObject: apns, options: [.prettyPrinted, .sortedKeys]), mode: "600")
+                try await box.put("apns.json", try JSONSerialization.data(withJSONObject: apns, options: [.prettyPrinted, .sortedKeys]), mode: "600")
                 step = "Script"
-                try await put("herdr-notify.py", script, mode: "755")
+                try await box.putScript()
                 step = "Service"
-                try await sh(#"mkdir -p "$HOME/.config/systemd/user" && cat > "$HOME/.config/systemd/user/herdr-notify.service""#, input: Data(unit.utf8))
-                try await sh(#"if systemctl --user show-environment >/dev/null 2>&1; then systemctl --user daemon-reload && systemctl --user enable herdr-notify >/dev/null 2>&1; systemctl --user restart herdr-notify; else pkill -f herdr-notify.py; nohup python3 "$HOME/.config/herdr-ios/herdr-notify.py" >"$HOME/.config/herdr-ios/notify.log" 2>&1 & fi"#)
+                try await box.sh(#"mkdir -p "$HOME/.config/systemd/user" && cat > "$HOME/.config/systemd/user/herdr-notify.service""#, input: Data(unit.utf8))
+                try await box.restart()
                 step = "Test"
                 await Push.shared.upload(to: store, force: true)
-                try await sh(#"python3 "$HOME/.config/herdr-ios/herdr-notify.py" --test"#)
+                try await box.sh(#"python3 "$HOME/.config/herdr-ios/herdr-notify.py" --test"#)
                 step = nil
                 store.toast("Notifications are on", body: "A test notification is on its way.", level: "success")
                 dismiss()
@@ -243,12 +290,40 @@ struct NotifierSetup: View {
             }
         }
     }
+}
 
-    private func put(_ name: String, _ data: Data, mode: String) async throws {
-        try await sh(#"d="$HOME/.config/herdr-ios"; mkdir -p "$d" && chmod 700 "$d" && cat > "$d/$1" && chmod "$2" "$d/$1""#, args: [name, mode], input: data)
+/// Puts the notifier's files on the connected box. All steps go to the box it was made for.
+@MainActor
+struct NotifierInstaller {
+    let store: AppStore
+    let core: String?
+    init(store: AppStore) { self.store = store; core = store.hello?.coreID }
+
+    static let script: Data? = Bundle.main.url(forResource: "herdr-notify", withExtension: "py").flatMap { try? Data(contentsOf: $0) }
+    /// The version this app would install; nil if its script doesn't say.
+    static var bundled: NotifierVersion? {
+        #if DEBUG
+        if AppStore.isDemo, let v = ProcessInfo.processInfo.environment["HERDR_DEBUG_NOTIFIER_BUNDLED"] { return NotifierVersion(script: v) }
+        #endif
+        return script.flatMap { NotifierVersion(script: String(decoding: $0, as: UTF8.self)) }
     }
 
-    private func sh(_ script: String, args: [String] = [], input: Data? = nil) async throws {
+    func putScript() async throws {
+        guard let script = Self.script else { throw HerdrError(message: "The notifier script is missing from the app") }
+        try await put("herdr-notify.py", script, mode: "755")
+    }
+
+    /// The `[h]` and `$n.py` keep pkill from finding this very shell by its command line.
+    func restart() async throws {
+        try await sh(#"if systemctl --user show-environment >/dev/null 2>&1; then systemctl --user daemon-reload && systemctl --user enable herdr-notify >/dev/null 2>&1; systemctl --user restart herdr-notify; else n=herdr-notify; pkill -f "[h]erdr-notify\.py"; nohup python3 "$HOME/.config/herdr-ios/$n.py" >"$HOME/.config/herdr-ios/notify.log" 2>&1 & fi"#)
+    }
+
+    func put(_ name: String, _ data: Data, mode: String) async throws {
+        try await sh(#"d="$HOME/.config/herdr-ios"; mkdir -p "$d" && chmod 700 "$d" && (umask 077; cat > "$d/$1.new") && chmod "$2" "$d/$1.new" && mv -f "$d/$1.new" "$d/$1""#, args: [name, mode], input: data)
+    }
+
+    func sh(_ script: String, args: [String] = [], input: Data? = nil) async throws {
+        guard store.hello?.coreID == core else { throw HerdrError(message: "Another machine is connected now") }
         let r = try await store.exec(argv: ["sh", "-c", script, "sh"] + args, cwd: nil, on: nil, timeout: 30, input: input)
         guard r.code == 0 else {
             let msg = String(decoding: r.stderr + r.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)

@@ -194,7 +194,7 @@ struct PaneCard: View {
         return HStack(spacing: 8) {
             ProgramIcon(program: store.programKey(of: addr), size: 16)
             Text(store.displayName(of: addr)).font(HF.ui(14, .medium)).foregroundStyle(HC.fg).lineLimit(1)
-            Text(store.tildePath(rec?.cwd ?? "")).font(HF.ui(12.5)).foregroundStyle(HC.dim).lineLimit(1)
+            Text(store.tildePath(rec?.cwd ?? "", on: addr)).font(HF.ui(12.5)).foregroundStyle(HC.dim).lineLimit(1)
             Spacer(minLength: 4)
             StatusMark(attention: store.attention(of: addr))
             Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(HC.dim)
