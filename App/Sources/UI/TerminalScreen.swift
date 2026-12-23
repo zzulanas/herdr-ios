@@ -89,6 +89,9 @@ struct TerminalTitle: View {
             }
         }
         .frame(maxWidth: 260)
+        // The bar doesn't grow: a long press shows it large, in full.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .accessibilityShowsLargeContentViewer { Text("\(store.displayName(of: address))\n\(rec.map { store.tildePath($0.cwd, on: address) } ?? "")") }
         .accessibilityElement(children: .combine)
     }
 }
@@ -337,6 +340,7 @@ private struct TerminalBottomBar: View {
         .foregroundStyle(tint ?? HC.fg)
         .contentShape(.circle)
         .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityShowsLargeContentViewer { Label(label, systemImage: symbol) }
         .accessibilityLabel(label)
     }
 

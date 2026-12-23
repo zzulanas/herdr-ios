@@ -95,9 +95,8 @@ struct NotificationSection: View {
     }
 
     private func row(_ title: String, value: String, ok: Bool) -> some View {
-        HStack {
-            Text(title).font(HF.ui(15.5)).foregroundStyle(HC.fg)
-            Spacer()
+        SideBySide(spacing: 4) {
+            Text(title).font(HF.ui(15.5)).foregroundStyle(HC.fg).frame(maxWidth: .infinity, alignment: .leading)
             Text(value).font(HF.ui(14)).foregroundStyle(ok ? HC.done : HC.muted).multilineTextAlignment(.trailing)
         }
     }

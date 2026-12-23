@@ -298,17 +298,20 @@ struct RowButtonStyle: ButtonStyle {
 
 struct SpaceRowView: View {
     var item: HomeModel.SpaceItem
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
+        let lines = typeSize.isAccessibilitySize ? nil : 1
         HStack(spacing: 12) {
             SpaceBadge(name: item.name, colorKey: item.colorKey)
             VStack(alignment: .leading, spacing: 1) {
-                Text(item.name).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg).lineLimit(1)
-                Text(subtitle).font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.dim).lineLimit(1)
+                Text(item.name).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg).lineLimit(lines)
+                Text(subtitle).font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.dim).lineLimit(lines)
             }
             Spacer(minLength: 6)
             StatusMark(attention: item.attention, compact: true)
             Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(HC.dim)
         }
+        .padding(.vertical, 6)
         .frame(minHeight: 52)
         .contentShape(.rect)
     }
@@ -325,16 +328,20 @@ struct SpaceRowView: View {
 struct TerminalRowView: View {
     @Environment(AppStore.self) private var store
     var record: TerminalRecord
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
+        let large = typeSize.isAccessibilitySize, address = Text(record.address).font(HF.mono(11)).foregroundStyle(HC.dim)
         HStack(spacing: 10) {
             ProgramIcon(program: store.programKey(of: record.address), size: 18)
             VStack(alignment: .leading, spacing: 1) {
-                Text(store.displayName(of: record.address)).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg).lineLimit(1)
-                Text(store.tildePath(record.cwd, on: record.address)).font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.dim).lineLimit(1)
+                Text(store.displayName(of: record.address)).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg).lineLimit(large ? nil : 1)
+                Text(store.tildePath(record.cwd, on: record.address)).font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.dim).lineLimit(large ? nil : 1)
+                if large { address }
             }
             Spacer(minLength: 6)
-            Text(record.address).font(HF.mono(11)).foregroundStyle(HC.dim)
+            if !large { address }
         }
+        .padding(.vertical, 6)
         .frame(minHeight: 50)
         .contentShape(.rect)
     }
@@ -391,10 +398,12 @@ struct ConnectionBanner: View {
     }
 
     private func failed(_ msg: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "bolt.horizontal.circle").foregroundStyle(HC.blocked)
-            Text(msg).font(HF.ui(14, .medium)).foregroundStyle(HC.fg).lineLimit(5)
-            Spacer()
+        SideBySide {
+            HStack(spacing: 10) {
+                Image(systemName: "bolt.horizontal.circle").foregroundStyle(HC.blocked)
+                Text(msg).font(HF.ui(14, .medium)).foregroundStyle(HC.fg)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button("Retry") { store.reconnect() }.buttonStyle(.glass).font(HF.ui(14, .semibold))
         }
         .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 8)

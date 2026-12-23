@@ -13,6 +13,8 @@ struct ChatView: View {
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var pinned = true
     @State private var landed = false
+    /// How tall the chat is, with the card and the composer.
+    @State private var room: CGFloat = 1000
 
     /// What changes the bottom of the chat.
     private struct BottomKey: Equatable { var revision: Int; var working: Bool; var blocked: Bool }
@@ -60,13 +62,14 @@ struct ChatView: View {
         .background(HC.canvas)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
-                if att == .blocked { BlockedCard(address: address) }
+                if att == .blocked { BlockedCard(address: address, room: room) }
                 ChatComposer(address: address, working: att == .working,
                              waiting: AgentSend.isWaitingOnChoice(rec?.statusWord))
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
         .onAppear { model.start(store: store) }
         .onDisappear { model.stop() }
         .onChange(of: rec?.statusWord) { _, _ in model.nudge() }
@@ -135,8 +138,8 @@ private struct TurnView: View {
             }
             switch turn.prompt {
             case .user(let s): UserBubble(text: s)
-            case .note(let s): chip("bell", s)
-            case .command(let s): chip("command", s, mono: true)
+            case .note(let s): Chip(symbol: "bell", text: s)
+            case .command(let s): Chip(symbol: "command", text: s, mono: true)
             case nil: EmptyView()
             }
             let running = isLast && turn.durationMs == nil && working
@@ -175,30 +178,50 @@ private struct TurnView: View {
         .overlay(alignment: .leading) { HC.border.frame(width: 1.5) }
     }
 
-    private func chip(_ symbol: String, _ text: String, mono: Bool = false) -> some View {
-        Label(text, systemImage: symbol)
-            .font(mono ? HF.mono(12.5) : HF.ui(12.5))
-            .foregroundStyle(HC.muted)
-            .lineLimit(2)
-            .padding(.horizontal, 12).padding(.vertical, 7)
-            .background(HC.raised, in: .capsule)
-            .frame(maxWidth: .infinity)
-    }
-
     private func divider(_ text: String) -> some View {
         HStack(spacing: 10) {
             HC.border.frame(height: 1)
-            Text(text).font(HF.ui(11.5, .medium)).foregroundStyle(HC.dim).fixedSize()
+            Text(text).font(HF.ui(11.5, .medium)).foregroundStyle(HC.dim).multilineTextAlignment(.center).layoutPriority(1)
             HC.border.frame(height: 1)
         }
     }
 }
 
+/// A notification or command. A long one shows two lines until tapped.
+private struct Chip: View {
+    let symbol: String
+    let text: String
+    var mono = false
+    @State private var open = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if text.count > 60, !typeSize.isAccessibilitySize {
+            Button { withAnimation(.smooth(duration: 0.2)) { open.toggle() } } label: { label(lines: open ? nil : 2) }
+                .buttonStyle(.plain)
+                .accessibilityHint(open ? "Shows less" : "Shows all of it")
+        } else {
+            label(lines: nil)
+        }
+    }
+
+    private func label(lines: Int?) -> some View {
+        Label(text, systemImage: symbol)
+            .font(mono ? HF.mono(12.5) : HF.ui(12.5))
+            .foregroundStyle(HC.muted)
+            .lineLimit(lines)
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(HC.raised, in: .rect(cornerRadius: 16))
+            .frame(maxWidth: .infinity)
+    }
+}
+
 private struct UserBubble: View {
     let text: String
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         HStack {
-            Spacer(minLength: 48)
+            Spacer(minLength: typeSize.isAccessibilitySize ? 12 : 48)
             ChatMarkdown.styled(text, size: 15.5)
                 .foregroundStyle(HC.fg)
                 .textSelection(.enabled)
@@ -219,9 +242,8 @@ private struct FoldRow: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10.5, weight: .bold))
                     .rotationEffect(.degrees(expanded ? 90 : 0))
-                Text(durationMs.map { "Worked for \(ToolStyle.duration(ms: $0))" } ?? "Worked")
-                    .font(HF.ui(13, .medium))
-                Text("· \(count) step\(count == 1 ? "" : "s")").font(HF.ui(13))
+                let worked = Text(durationMs.map { "Worked for \(ToolStyle.duration(ms: $0))" } ?? "Worked").font(HF.ui(13, .medium))
+                Text("\(worked) · \(count) step\(count == 1 ? "" : "s")").font(HF.ui(13)).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
             }
             .foregroundStyle(HC.dim)
@@ -278,6 +300,7 @@ private struct ToolRow: View {
     let call: ToolCall
     let running: Bool
     @State private var open = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -287,12 +310,15 @@ private struct ToolRow: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(HC.muted)
                         .frame(width: 18)
-                    Text(ToolStyle.title(call.name))
-                        .font(HF.ui(13.5, .semibold)).foregroundStyle(HC.fg)
-                        .lineLimit(1).layoutPriority(1)
-                    Text(call.summary)
-                        .font(HF.ui(13)).foregroundStyle(HC.muted)
-                        .lineLimit(1).truncationMode(.middle)
+                    SideBySide(spacing: typeSize.isAccessibilitySize ? 2 : 8) {
+                        Text(ToolStyle.title(call.name))
+                            .font(HF.ui(13.5, .semibold)).foregroundStyle(HC.fg)
+                            .lineLimit(open ? nil : 1).layoutPriority(1)
+                        Text(call.summary)
+                            .font(HF.ui(13)).foregroundStyle(HC.muted)
+                            .lineLimit(open ? nil : 1).truncationMode(.middle)
+                    }
+                    .multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
                     status
                 }
@@ -487,6 +513,11 @@ struct ChatMarkdown: View {
 /// The rules live in HerdrKit's `AnswerCard`; this draws it and runs the reads.
 private struct BlockedCard: View {
     let address: String
+    /// The height the card shares with the chat and the composer.
+    let room: CGFloat
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// Large text or a phone on its side: the whole card scrolls, instead of its parts.
+    private var tight: Bool { typeSize.isAccessibilitySize || room < 420 }
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("agentViewMode") private var mode = "chat"
@@ -500,12 +531,31 @@ private struct BlockedCard: View {
     private struct WatchKey: Equatable { var address: String; var connected: Bool; var active: Bool }
 
     var body: some View {
+        let waiting = AgentSend.isWaitingOnChoice(store.terminals[address]?.statusWord)
+        CappedScroll(maxHeight: tight ? max(150, room * 0.62) : nil, name: "card") { parts }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular.tint(HC.blocked.opacity(0.12)), in: .rect(cornerRadius: 22))
+        .task(id: WatchKey(address: address, connected: store.phase == .connected, active: scenePhase == .active)) {
+            card.restart()
+            guard store.phase == .connected, scenePhase == .active else { return }
+            await watch()
+        }
+        .task(id: card.nextChange) {
+            guard let due = card.nextChange else { return }
+            try? await Task.sleep(for: .seconds(max(0, due - card.now) + 0.02))
+            if !Task.isCancelled { card.refresh() }
+        }
+        .onChange(of: waiting) { _, w in if !w { card.stoppedWaiting() } }
+    }
+
+    private var parts: some View {
         let rec = store.terminals[address]
         let waiting = AgentSend.isWaitingOnChoice(rec?.statusWord)
         let asked = waiting ? card.dialog : nil
         // The agent's own words only when the screen says nothing: they can lag behind it.
         let about = asked?.detail ?? AgentDialog.visible(rec?.statusMessage ?? "")
-        VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 10) {
             iconLabel(asked.flatMap { $0.question.isEmpty ? nil : $0.question } ?? "\(store.displayName(of: address)) needs you",
                       "hand.raised.fill")
                 .font(HF.ui(14.5, .semibold))
@@ -521,7 +571,7 @@ private struct BlockedCard: View {
             if !about.isEmpty { detail(about).id(asked) }
             let choices = waiting ? card.choices : []
             if let asked, !choices.isEmpty {
-                CappedScroll(maxHeight: 300, name: "options") {
+                CappedScroll(maxHeight: tight ? nil : 300, name: "options") {
                     VStack(spacing: 8) {
                         ForEach(choices, id: \.key) { option($0, in: asked) }
                     }
@@ -542,20 +592,7 @@ private struct BlockedCard: View {
                 terminalLink("To answer in words (“\(other.label)”), use Terminal.")
             }
         }
-        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular.tint(HC.blocked.opacity(0.12)), in: .rect(cornerRadius: 22))
-        .task(id: WatchKey(address: address, connected: store.phase == .connected, active: scenePhase == .active)) {
-            card.restart()
-            guard store.phase == .connected, scenePhase == .active else { return }
-            await watch()
-        }
-        .task(id: card.nextChange) {
-            guard let due = card.nextChange else { return }
-            try? await Task.sleep(for: .seconds(max(0, due - card.now) + 0.02))
-            if !Task.isCancelled { card.refresh() }
-        }
-        .onChange(of: waiting) { _, w in if !w { card.stoppedWaiting() } }
     }
 
     private static func text(_ n: AnswerCard.Note) -> String {
@@ -576,9 +613,9 @@ private struct BlockedCard: View {
     }
 
     private func terminalLink(_ why: String) -> some View {
-        HStack(spacing: 10) {
+        SideBySide {
             Text(why).font(HF.ui(13)).foregroundStyle(HC.muted).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Button("Open Terminal") { withAnimation(.smooth(duration: 0.25)) { mode = "terminal" } }
                 .font(HF.ui(13, .semibold)).foregroundStyle(HC.accent)
                 .buttonStyle(.plain).fixedSize()
@@ -587,7 +624,7 @@ private struct BlockedCard: View {
     }
 
     private func detail(_ s: String) -> some View {
-        CappedScroll(maxHeight: 150, name: "detail") {
+        CappedScroll(maxHeight: tight ? nil : 150, name: "detail") {
             Text(s)
                 .font(HF.mono(12))
                 .foregroundStyle(HC.muted)
@@ -603,7 +640,7 @@ private struct BlockedCard: View {
     private func option(_ o: AgentDialog.Option, in shown: AgentDialog) -> some View {
         Button { choose(o.key, in: shown) } label: {
             HStack(spacing: 10) {
-                Text(o.key).font(HF.mono(13, .semibold)).foregroundStyle(HC.dim).frame(width: 16)
+                Text(o.key).font(HF.mono(13, .semibold)).foregroundStyle(HC.dim).frame(minWidth: 16)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(o.label).font(HF.ui(14.5)).foregroundStyle(HC.fg)
                     if !o.detail.isEmpty { Text(o.detail).font(HF.ui(12.5)).foregroundStyle(HC.muted) }
@@ -654,14 +691,19 @@ private struct BlockedCard: View {
 
 /// As tall as its content up to `maxHeight`; past that it scrolls, with a line
 /// under it that says "More below" for as long as anything is hidden there.
+/// Without a `maxHeight` it's just the content.
 private struct CappedScroll<Content: View>: View {
-    let maxHeight: CGFloat
+    let maxHeight: CGFloat?
     let name: String
     @ViewBuilder let content: Content
     private struct Fit: Equatable { var scrolls = false; var more = false }
     @State private var fit = Fit()
 
     var body: some View {
+        if let maxHeight { scroll(maxHeight) } else { content }
+    }
+
+    private func scroll(_ maxHeight: CGFloat) -> some View {
         VStack(spacing: 0) {
             ScrollView(.vertical) { content }
                 .scrollBounceBehavior(.basedOnSize)

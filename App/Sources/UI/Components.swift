@@ -9,6 +9,7 @@ struct StatusMark: View {
     var attention: Attention
     /// Compact form: blocked becomes a small "!" square (tabs, chips, nav bar).
     var compact = false
+    @ScaledMetric(relativeTo: .caption) private var box = 15.0
 
     var body: some View {
         mark.accessibilityLabel(label)
@@ -31,9 +32,9 @@ struct StatusMark: View {
         case .blocked:
             if compact {
                 Text("!")
-                    .font(HF.ui(10.5, .bold))
+                    .font(HF.ui(10.5, .bold, relativeTo: .caption))
                     .foregroundStyle(HC.blocked)
-                    .frame(width: 15, height: 15)
+                    .frame(width: box, height: box)
                     .background(HC.blocked.opacity(0.15), in: .rect(cornerRadius: 4))
                     .background(HC.background, in: .rect(cornerRadius: 4))      // not the row's selection
             } else {
@@ -41,7 +42,7 @@ struct StatusMark: View {
                     .font(HF.ui(11, .semibold, relativeTo: .caption))
                     .foregroundStyle(HC.blocked)
                     .padding(.horizontal, 6)
-                    .frame(height: 19)
+                    .frame(minHeight: 19)
                     .background(HC.blocked.opacity(0.15), in: .rect(cornerRadius: 5))
                     .background(HC.background, in: .rect(cornerRadius: 5))
                     .fixedSize()
@@ -145,7 +146,7 @@ struct AgentRowView: View {
                 if indent { elbow }
                 ProgramIcon(program: row.program, size: indent ? 15 : 18).padding(.top, 3)
                 VStack(alignment: .leading, spacing: 4) {
-                    name.lineLimit(3)
+                    name
                     parentLine
                     HStack(spacing: 8) {
                         StatusMark(attention: row.attention)
@@ -178,9 +179,9 @@ struct AgentRowView: View {
 
     @ViewBuilder private var parentLine: some View {
         if let parentName {
-            Text("Sub-agent of \(parentName)").font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.muted).lineLimit(1)
+            Text("Sub-agent of \(parentName)").font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.muted).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         } else if let machine, !indent {
-            Text("On \(machine)").font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.muted).lineLimit(1)
+            Text("On \(machine)").font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.muted).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         }
     }
 
@@ -201,6 +202,18 @@ struct AgentRowView: View {
         .frame(minHeight: indent ? 38 : parentName != nil || machine != nil ? 52 : HM.rowHeight)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Side by side; one above the other at accessibility text sizes, where words would break.
+struct SideBySide<Content: View>: View {
+    var spacing: CGFloat = 10
+    @ViewBuilder var content: Content
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: spacing)) : AnyLayout(HStackLayout(spacing: spacing))
+        layout { content }
     }
 }
 

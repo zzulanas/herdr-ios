@@ -99,6 +99,7 @@ struct TabChipBar: View {
     var space: SpaceRef
     var selected: String?
     var onSelect: (String) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -130,11 +131,11 @@ struct TabChipBar: View {
                     .font(HF.ui(14, isSel ? .semibold : .medium))
                     .foregroundStyle(isSel ? HC.fg : HC.muted)
                     .lineLimit(1)
-                    .frame(maxWidth: 170)
+                    .frame(maxWidth: typeSize.isAccessibilitySize ? 320 : 170)
                 StatusMark(attention: att, compact: true)
             }
             .padding(.horizontal, 12)
-            .frame(height: 34)
+            .frame(minHeight: 34)
         }
         .buttonStyle(.plain)
         .contentShape(.rect(cornerRadius: HM.chipRadius))
@@ -199,8 +200,8 @@ struct PaneCard: View {
             StatusMark(attention: store.attention(of: addr))
             Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(HC.dim)
         }
-        .padding(.horizontal, 12)
-        .frame(height: 40)
+        .padding(.horizontal, 12).padding(.vertical, 4)
+        .frame(minHeight: 40)
     }
 }
 

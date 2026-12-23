@@ -49,7 +49,7 @@ struct SettingsView: View {
                     if let m = store.activeMachine, let fp = store.hostKeyFingerprint(m) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Host key").font(HF.ui(13, .medium)).foregroundStyle(HC.muted)
-                            Text(fp).font(HF.mono(11)).foregroundStyle(HC.fg).textSelection(.enabled).lineLimit(2)
+                            Text(fp).font(HF.mono(11)).foregroundStyle(HC.fg).textSelection(.enabled)
                         }
                         ForEach(store.connectionLog.otherKeys(of: m.id), id: \.self) { host in
                             Text("\(host) showed another host key. No login was sent there, but someone may be intercepting connections to it.")
@@ -76,9 +76,8 @@ struct SettingsView: View {
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         Stepper(value: $fontSize, in: 9...20, step: 1) {
-                            HStack {
-                                Text("Terminal text")
-                                Spacer()
+                            SideBySide(spacing: 4) {
+                                Text("Terminal text").frame(maxWidth: .infinity, alignment: .leading)
                                 Text("\(Int(fontSize)) pt").foregroundStyle(HC.muted).monospacedDigit()
                             }
                         }

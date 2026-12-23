@@ -16,6 +16,7 @@ struct NewAgentSheet: View {
     @State private var error: String?
     @State private var showAllPrograms = false
     @FocusState private var focus: Field?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     enum Target: Hashable { case space(String), newFolder }
     enum Field { case folder, task }
@@ -96,14 +97,14 @@ struct NewAgentSheet: View {
 
     private var programGrid: some View {
         VStack(spacing: 10) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 10)], spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 300 : 104), spacing: 10)], spacing: 10) {
                 ForEach(programs, id: \.key) { p in
                     let sel = p.key == program
                     Button { program = p.key } label: {
                         VStack(spacing: 8) {
                             ProgramIcon(program: p.key, size: 26)
                             Text(p.key == "shell" ? "Shell" : p.name)
-                                .font(HF.ui(13.5, .medium)).foregroundStyle(HC.fg).lineLimit(1)
+                                .font(HF.ui(13.5, .medium)).foregroundStyle(HC.fg).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                         }
                         .frame(maxWidth: .infinity, minHeight: 78)
                         .background(sel ? HC.selected : HC.background, in: .rect(cornerRadius: 12))
@@ -137,7 +138,7 @@ struct NewAgentSheet: View {
                             Text(name.isEmpty ? "~" : name).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg)
                             let path = store.tildePath(s.folder)
                             if path != (name.isEmpty ? "~" : name) {
-                                Text(path).font(HF.ui(12.5)).foregroundStyle(HC.dim).lineLimit(1)
+                                Text(path).font(HF.ui(12.5)).foregroundStyle(HC.dim).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             }
                         }
                         Spacer()

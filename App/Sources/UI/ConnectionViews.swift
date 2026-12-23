@@ -57,6 +57,9 @@ struct MachineForm: View {
     @State private var copied: String?
     @State private var confirmForget = false
     @State private var forgotten = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var labelWidth = 84.0
+    @ScaledMetric(relativeTo: .body) private var wideLabelWidth = 108.0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -78,12 +81,12 @@ struct MachineForm: View {
                 .padding(.horizontal, 14).frame(minHeight: HM.rowHeight)
                 if machine.usePassword {
                     divider
-                    HStack {
-                        Text("Password").font(HF.ui(15.5)).foregroundStyle(HC.muted).frame(width: 84, alignment: .leading)
+                    SideBySide(spacing: 8) {
+                        fieldLabel("Password")
                         SecureField("Stored in the Keychain", text: $password)
                             .font(HF.ui(15.5)).textContentType(.password)
                     }
-                    .padding(.horizontal, 14).frame(minHeight: HM.rowHeight)
+                    .padding(.horizontal, 14).padding(.vertical, 6).frame(minHeight: HM.rowHeight)
                 }
             }
             .herdrCard()
@@ -135,23 +138,12 @@ struct MachineForm: View {
                 .font(HF.mono(11.5))
                 .foregroundStyle(HC.fg)
                 .textSelection(.enabled)
-                .lineLimit(4)
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(HC.canvas, in: .rect(cornerRadius: 8))
-            HStack(spacing: 10) {
-                Button {
-                    copy(key, as: "key")
-                } label: {
-                    Label(copied == "key" ? "Copied" : "Copy key", systemImage: copied == "key" ? "checkmark" : "doc.on.doc")
-                }
-                Button {
-                    copy(installLine(key), as: "line")
-                } label: {
-                    Label(copied == "line" ? "Copied" : "Copy command", systemImage: copied == "line" ? "checkmark" : "terminal")
-                }
-                Spacer(minLength: 0)
-                ShareLink(item: key) { Image(systemName: "square.and.arrow.up") }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { copyButtons(key); Spacer(minLength: 0); shareButton(key) }
+                VStack(alignment: .leading, spacing: 10) { copyButtons(key); shareButton(key) }
             }
             .buttonStyle(.glass)
             .font(HF.ui(14, .medium))
@@ -159,7 +151,7 @@ struct MachineForm: View {
             Text("The command appends the key with the right permissions:")
                 .font(HF.ui(12.5)).foregroundStyle(HC.dim)
             Text(installLine(key.isEmpty ? "ssh-ed25519 AAAA… herdr-ios" : key))
-                .font(HF.mono(10.5)).foregroundStyle(HC.muted).lineLimit(3).textSelection(.enabled)
+                .font(HF.mono(10.5)).foregroundStyle(HC.muted).textSelection(.enabled)
         }
         .padding(14)
         .herdrCard()
@@ -190,6 +182,19 @@ struct MachineForm: View {
                 Text("Only do this if \(original?.label ?? machine.label) was reinstalled; the next key it presents will be trusted. Otherwise someone may be intercepting the connection.")
             }
         }
+    }
+
+    @ViewBuilder private func copyButtons(_ key: String) -> some View {
+        Button { copy(key, as: "key") } label: {
+            Label(copied == "key" ? "Copied" : "Copy key", systemImage: copied == "key" ? "checkmark" : "doc.on.doc")
+        }
+        Button { copy(installLine(key), as: "line") } label: {
+            Label(copied == "line" ? "Copied" : "Copy command", systemImage: copied == "line" ? "checkmark" : "terminal")
+        }
+    }
+
+    private func shareButton(_ key: String) -> some View {
+        ShareLink(item: key) { Image(systemName: "square.and.arrow.up") }
     }
 
     private func installLine(_ key: String) -> String {
@@ -226,8 +231,8 @@ struct MachineForm: View {
     }
 
     private func field(_ label: String, text: Binding<String>, prompt: String, keyboard: UIKeyboardType = .default, wide: Bool = false) -> some View {
-        HStack {
-            Text(label).font(HF.ui(15.5)).foregroundStyle(HC.muted).frame(width: wide ? 108 : 84, alignment: .leading)
+        SideBySide(spacing: 8) {
+            fieldLabel(label, wide: wide)
             TextField(prompt, text: text)
                 .font(HF.ui(15.5))
                 .foregroundStyle(HC.fg)
@@ -235,8 +240,13 @@ struct MachineForm: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 14).padding(.vertical, 6)
         .frame(minHeight: HM.rowHeight)
+    }
+
+    private func fieldLabel(_ s: String, wide: Bool = false) -> some View {
+        Text(s).font(HF.ui(15.5)).foregroundStyle(HC.muted)
+            .frame(width: typeSize.isAccessibilitySize ? nil : wide ? wideLabelWidth : labelWidth, alignment: .leading)
     }
 }
 
@@ -244,16 +254,25 @@ struct MachineForm: View {
 
 struct ConnectingView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private static let steps = ["Opening SSH", "Starting herdr-core", "Subscribing to events", "Reading the layout"]
 
     var body: some View {
+        // Scrolls only when it doesn't fit: large text, or a phone on its side.
+        ViewThatFits(in: .vertical) {
+            page
+            ScrollView { page }
+        }
+    }
+
+    private var page: some View {
         VStack(spacing: 26) {
             Spacer()
             Image("HerdrMark").resizable().frame(width: 54, height: 54).clipShape(.rect(cornerRadius: 13))
             VStack(spacing: 6) {
                 Text("Connecting to \(store.machineTitle)")
-                    .font(HF.ui(19, .semibold)).foregroundStyle(HC.fg)
+                    .font(HF.ui(19, .semibold)).foregroundStyle(HC.fg).multilineTextAlignment(.center)
                 if let m = store.activeMachine {
                     Text(verbatim: m.places).font(HF.mono(12.5)).foregroundStyle(HC.dim).multilineTextAlignment(.center)
                 }
@@ -272,8 +291,9 @@ struct ConnectingView: View {
                     HStack(spacing: 12) { Spinner(color: HC.working, size: 14); Text(s).font(HF.ui(15)).foregroundStyle(HC.fg) }
                 }
             }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility4)     // the last size breaks "Subscribing"
             .padding(18)
-            .frame(maxWidth: 320, alignment: .leading)
+            .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 320, alignment: .leading)
             .herdrCard()
             Spacer()
             Button("Cancel") { store.disconnect() }
@@ -348,18 +368,9 @@ struct FailureView: View {
                 RetryStatus()
                 if let k = store.newKey { TrustCard(key: k) }
                 GlassEffectContainer {
-                    HStack(spacing: 12) {
-                        Button { editing = true } label: { Label("Edit machine", systemImage: "server.rack") }
-                            .buttonStyle(.glass)
-                        if let k = store.newKey {
-                            Button { store.trust(k) } label: { Label("Trust", systemImage: "checkmark.shield").padding(.horizontal, 8) }
-                                .herdrProminent()
-                        } else {
-                            Button { store.reconnect() } label: {
-                                Label(store.phase == .idle ? "Connect" : "Retry", systemImage: "arrow.clockwise").padding(.horizontal, 8)
-                            }
-                            .herdrProminent()
-                        }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) { mainButtons }
+                        VStack(spacing: 12) { mainButtons }
                     }
                     .font(HF.ui(15.5, .semibold))
                     .controlSize(.large)
@@ -404,12 +415,25 @@ struct FailureView: View {
         }
     }
 
+    @ViewBuilder private var mainButtons: some View {
+        Button { editing = true } label: { Label("Edit machine", systemImage: "server.rack") }
+            .buttonStyle(.glass)
+        if let k = store.newKey {
+            Button { store.trust(k) } label: { Label("Trust", systemImage: "checkmark.shield").padding(.horizontal, 8) }
+                .herdrProminent()
+        } else {
+            Button { store.reconnect() } label: {
+                Label(store.phase == .idle ? "Connect" : "Retry", systemImage: "arrow.clockwise").padding(.horizontal, 8)
+            }
+            .herdrProminent()
+        }
+    }
+
     @ViewBuilder private var diagnostics: some View {
         if !store.diagnostics.isEmpty || !store.connectionLog.entries.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Diagnostics").herdrSectionHeader()
-                    Spacer()
+                SideBySide {
+                    Text("Diagnostics").herdrSectionHeader().frame(maxWidth: .infinity, alignment: .leading)
                     if !store.connectionLog.entries.isEmpty {
                         CopyLogButton().buttonStyle(.glass).font(HF.ui(13, .medium))
                     }
