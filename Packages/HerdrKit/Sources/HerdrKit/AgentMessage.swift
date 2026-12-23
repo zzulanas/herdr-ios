@@ -15,42 +15,46 @@ public struct AgentMessage: Equatable, Sendable {
 public enum PromptPart: Equatable, Sendable {
     case person(String), agent(AgentMessage)
 
+    /// Longer prompts arrive cut, with "…" at the end (TranscriptScript).
+    public static let cutAt = 8000
+
     /// The parts of a prompt; none when a person typed all of it.
     ///
-    /// An agent's words must never pass for the person's. The agent can write any tag, but it can't
-    /// know the id of the paste its message arrives in. So only the closing tag with that id ends its
-    /// part, and what follows is the person's. Without such an id everything after an hc tag stays
-    /// with the agent. Tags that aren't understood stay visible.
+    /// An agent's words must never pass for the person's. The agent can write any tag, also with the
+    /// right id: that is the same for a whole session, so it can be learned. But the real tags are
+    /// always outermost. So everything from the first paste with a message to the last closing tag is
+    /// the agent's, whatever is in between; only what's before and after is the person's. Their words
+    /// between two pastes show as the agent's. When it isn't certain where the last paste ends (no
+    /// closing tag, another id, a cut prompt), the rest is all the agent's. Tags inside stay visible.
     public static func parse(_ prompt: String) -> [PromptPart] {
         let s = trimmed(Substring(prompt))
         if let m = message(s) { return [.agent(m)] }
-        var parts: [PromptPart] = []
-        var typed = "", rest = s
-        func endTyped() {
-            let t = trimmed(Substring(typed))
-            if !t.isEmpty { parts.append(.person(String(t))) }
-            typed = ""
-        }
-        while let open = rest.range(of: "<pasted_content") {
-            typed += rest[..<open.lowerBound]
-            guard let end = rest[open.upperBound...].firstIndex(of: ">") else {
-                rest = rest[open.lowerBound...]
-                break
+        var from = s.startIndex
+        while let open = s.range(of: "<pasted_content", range: from..<s.endIndex) {
+            guard let end = s[open.upperBound...].firstIndex(of: ">") else { return [] }
+            let inside = s[s.index(after: end)...]
+            guard message(trimmed(inside)) != nil else { from = inside.startIndex; continue }
+
+            var theirs = inside, after: Substring = ""
+            let wasCut = prompt.hasSuffix("…") && prompt.unicodeScalars.count > cutAt
+            if !wasCut, let id = pasteID(s[open.upperBound..<end]),
+               let last = inside.range(of: "</pasted_content", options: .backwards) {
+                let tag = "</pasted_content id=\"\(id)\">"
+                let rest = inside[last.lowerBound...]
+                if rest.hasPrefix(tag), !rest.contains("<pasted_content") {
+                    theirs = inside[..<last.lowerBound]
+                    after = rest.dropFirst(tag.count)
+                }
             }
-            let inside = rest[rest.index(after: end)...]
-            let close = pasteID(rest[open.upperBound..<end]).flatMap { inside.range(of: "</pasted_content id=\"\($0)\">") }
-            if let m = message(trimmed(inside[..<(close?.lowerBound ?? inside.endIndex)])) {
-                endTyped()
-                parts.append(.agent(m))
-            } else {
-                // Something else that was pasted: as it is, without looking for messages in it.
-                typed += rest[open.lowerBound..<(close?.upperBound ?? rest.endIndex)]
-            }
-            rest = close.map { rest[$0.upperBound...] } ?? ""
+            guard let m = message(trimmed(theirs)) else { return [.agent(AgentMessage(from: shown(""), text: String(s)))] }
+            let before = trimmed(s[..<open.lowerBound])
+            after = trimmed(after)
+            var parts: [PromptPart] = [.agent(m)]
+            if !before.isEmpty { parts.insert(.person(String(before)), at: 0) }
+            if !after.isEmpty { parts.append(.person(String(after))) }
+            return parts
         }
-        typed += rest
-        endTyped()
-        return parts.contains { if case .agent = $0 { true } else { false } } ? parts : []
+        return []
     }
 
     /// `ab12` in ` id="ab12"`, and nothing else.
