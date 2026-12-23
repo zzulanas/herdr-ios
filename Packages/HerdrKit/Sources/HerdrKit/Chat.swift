@@ -5,7 +5,8 @@ import Foundation
 
 /// One entry the box-side script emitted (TranscriptScript).
 public enum ChatEntry: Sendable {
-    case user(String, Date?)
+    /// A prompt just as the transcript has it. `cut`: its end is missing.
+    case user(String, Date?, cut: Bool = false)
     case note(String)
     case command(String)
     case compact
@@ -69,9 +70,9 @@ public enum ChatFold {
         }
         for e in entries {
             switch e {
-            case .user(let s, let at):
-                let parts = PromptPart.parse(s)
-                out.append(ChatTurn(id: next(), prompt: parts.isEmpty ? .user(s) : .mixed(parts), startedAt: at))
+            case .user(let s, let at, let cut):
+                guard let prompt = PromptPart.prompt(s, cut: cut) else { continue }
+                out.append(ChatTurn(id: next(), prompt: prompt, startedAt: at))
             case .note(let s): out.append(ChatTurn(id: next(), prompt: .note(s)))
             case .command(let s): out.append(ChatTurn(id: next(), prompt: .command(s)))
             case .compact:

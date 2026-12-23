@@ -138,9 +138,8 @@ final class ChatModel {
         let t = e["t"].string ?? ""
         let ts = e["ts"].string.flatMap { iso.date(from: $0) }
         switch e["k"].string {
-        case "user": return .user(t, ts)
+        case "user": return .user(t, ts, cut: e["cut"].bool ?? false)
         case "note": return .note(t)
-        case "cmd": return .command(t)
         case "compact": return .compact
         case "text": return .text(t)
         case "tool": return .tool(id: e["id"].string ?? "", name: e["name"].string ?? "Tool",

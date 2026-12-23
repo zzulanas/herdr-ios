@@ -15,8 +15,36 @@ public struct AgentMessage: Equatable, Sendable {
 public enum PromptPart: Equatable, Sendable {
     case person(String), agent(AgentMessage)
 
-    /// Longer prompts arrive cut, with "…" at the end (TranscriptScript).
-    public static let cutAt = 8000
+    /// Longer texts are shown cut.
+    static let longest = 8000
+
+    /// What to show for a prompt just as the transcript has it; nil when only Claude Code wrote in it.
+    /// First who wrote what, then the rest within each part: an agent can write reminder and command
+    /// tags too, and those must not reach outside its own part.
+    static func prompt(_ raw: String, cut: Bool = false) -> ChatTurn.Prompt? {
+        var parts = parse(raw, cut: cut)
+        if parts.isEmpty {
+            let typed = trimmed(withoutReminders(Substring(raw)))
+            if typed.isEmpty { return nil }
+            if let c = command(typed) { return .command(shortened(c)) }
+            return .user(shortened(String(typed)))
+        }
+        // A command with a message pasted into its arguments: their closing tag is in the last part.
+        if case .person(let first) = parts[0], let c = command(Substring(first)) {
+            parts[0] = .person(c)
+            if case .person(let last)? = parts.last, parts.count > 1, last.hasSuffix("</command-args>") {
+                let rest = String(trimmed(last.dropLast("</command-args>".count)))
+                parts.removeLast()
+                if !rest.isEmpty { parts.append(.person(rest)) }
+            }
+        }
+        return .mixed(parts.map { part in
+            switch part {
+            case .person(let s): .person(shortened(s))
+            case .agent(let m): .agent(AgentMessage(from: m.from, text: shortened(m.text)))
+            }
+        })
+    }
 
     /// The parts of a prompt; none when a person typed all of it.
     ///
@@ -26,8 +54,11 @@ public enum PromptPart: Equatable, Sendable {
     /// the agent's, whatever is in between; only what's before and after is the person's. Their words
     /// between two pastes show as the agent's. When it isn't certain where the last paste ends (no
     /// closing tag, another id, a cut prompt), the rest is all the agent's. Tags inside stay visible.
-    public static func parse(_ prompt: String) -> [PromptPart] {
-        let s = trimmed(Substring(prompt))
+    /// `prompt` must be as the transcript has it: taking anything out first could take a real tag.
+    static func parse(_ prompt: String, cut: Bool = false) -> [PromptPart] {
+        var s = trimmed(Substring(prompt))
+        // Reminders before everything else come from Claude Code: no agent's text has begun yet.
+        while s.hasPrefix(reminder.open), let end = s.range(of: reminder.close) { s = trimmed(s[end.upperBound...]) }
         if let m = message(s) { return [.agent(m)] }
         var from = s.startIndex
         while let open = s.range(of: "<pasted_content", range: from..<s.endIndex) {
@@ -36,8 +67,7 @@ public enum PromptPart: Equatable, Sendable {
             guard message(trimmed(inside)) != nil else { from = inside.startIndex; continue }
 
             var theirs = inside, after: Substring = ""
-            let wasCut = prompt.hasSuffix("…") && prompt.unicodeScalars.count > cutAt
-            if !wasCut, let id = pasteID(s[open.upperBound..<end]),
+            if !cut, let id = pasteID(s[open.upperBound..<end]),
                let last = inside.range(of: "</pasted_content", options: .backwards) {
                 let tag = "</pasted_content id=\"\(id)\">"
                 let rest = inside[last.lowerBound...]
@@ -47,8 +77,8 @@ public enum PromptPart: Equatable, Sendable {
                 }
             }
             guard let m = message(trimmed(theirs)) else { return [.agent(AgentMessage(from: shown(""), text: String(s)))] }
-            let before = trimmed(s[..<open.lowerBound])
-            after = trimmed(after)
+            let before = trimmed(withoutReminders(s[..<open.lowerBound]))
+            after = trimmed(withoutReminders(after))
             var parts: [PromptPart] = [.agent(m)]
             if !before.isEmpty { parts.insert(.person(String(before)), at: 0) }
             if !after.isEmpty { parts.append(.person(String(after))) }
@@ -56,6 +86,34 @@ public enum PromptPart: Equatable, Sendable {
         }
         return []
     }
+
+    private static let reminder = (open: "<system-reminder>", close: "</system-reminder>")
+
+    /// Without what Claude Code adds for the agent. One that isn't closed stays.
+    private static func withoutReminders(_ s: Substring) -> Substring {
+        var out = "", rest = s
+        while let open = rest.range(of: reminder.open),
+              let close = rest.range(of: reminder.close, range: open.upperBound..<rest.endIndex) {
+            out += rest[..<open.lowerBound]
+            rest = rest[close.upperBound...]
+        }
+        return Substring(out + rest)
+    }
+
+    /// `/name arguments`, when a person's part starts with a command as Claude Code writes it: its name
+    /// first, or a message about it and then the name.
+    private static func command(_ s: Substring) -> String? {
+        guard s.hasPrefix("<command-name>") || s.hasPrefix("<command-message>") else { return nil }
+        func inside(_ tag: String) -> Substring {
+            guard let open = s.range(of: "<\(tag)>") else { return "" }
+            let rest = s[open.upperBound...]
+            return trimmed(rest[..<(rest.range(of: "</\(tag)>")?.lowerBound ?? rest.endIndex)])
+        }
+        let name = inside("command-name")
+        return name.isEmpty ? nil : String(trimmed(Substring("\(name) \(inside("command-args"))")))
+    }
+
+    private static func shortened(_ s: String) -> String { s.count > longest ? s.prefix(longest) + "…" : s }
 
     /// `ab12` in ` id="ab12"`, and nothing else.
     private static func pasteID(_ attributes: Substring) -> Substring? {
@@ -77,9 +135,9 @@ public enum PromptPart: Equatable, Sendable {
         }
         guard let end, let from = tag[..<end].range(of: "from=\""), tag[..<from.lowerBound].last?.isWhitespace == true,
               let quote = tag[from.upperBound..<end].firstIndex(of: "\"") else {
-            return AgentMessage(from: shown(""), text: String(s))
+            return AgentMessage(from: shown(""), text: String(trimmed(withoutReminders(s))))
         }
-        var body = trimmed(tag[tag.index(after: end)...])
+        var body = trimmed(withoutReminders(tag[tag.index(after: end)...]))
         if body.hasSuffix("</hc>") { body = trimmed(body.dropLast(5)) }
         return AgentMessage(from: shown(tag[from.upperBound..<quote]), text: String(body))
     }

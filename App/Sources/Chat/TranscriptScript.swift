@@ -7,7 +7,7 @@ import Foundation
 ///
 /// argv: <terminal pid> <terminal argv JSON> <known session id or ""> <offset, -1 = tail>
 /// First line: {"k":"head","session","path","size","next","start","more"}; then entries:
-///   user {t, ts} · note {t} · cmd {t} · compact · text {t} · tool {id, name, sum, detail}
+///   user {t, cut, ts} · note {t} · compact · text {t} · tool {id, name, sum, detail}
 ///   result {id, err, out} · dur {ms}
 enum TranscriptScript {
     static let initialTail = 16 << 20
@@ -155,12 +155,9 @@ for raw in data.split(b'\n'):
             emit(k='compact', ts=ts); continue
         if s.startswith('<task-notification>'):
             emit(k='note', t=tag(s, 'summary') or 'Background task finished', ts=ts); continue
-        if '<command-name>' in s:
-            name = tag(s, 'command-name'); args = tag(s, 'command-args')
-            emit(k='cmd', t=(name + ' ' + args).strip(), ts=ts); continue
         if s.startswith('<local-command-stdout>') or s.startswith('<local-command-caveat>') or s.startswith('Caveat:'): continue
-        s = re.sub(r'<system-reminder>.*?</system-reminder>', '', s, flags=re.S).strip()
-        if s: emit(k='user', t=cut(s, 8000), ts=ts)  # PromptPart.cutAt
+        # As it is, reminders and command tags included: who wrote what is decided on all of it (PromptPart).
+        if s.strip(): emit(k='user', t=s[:100000], cut=len(s) > 100000, ts=ts)
     elif t == 'assistant':
         for b in c if isinstance(c, list) else []:
             if not isinstance(b, dict): continue
