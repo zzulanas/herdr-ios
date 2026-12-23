@@ -193,7 +193,7 @@ final class SetupTests: XCTestCase {
 
     /// "Opening SSH" was ticked before SSH had opened.
     func testOpeningSSHIsNotTickedEarly() throws {
-        let listener = try NWListener(using: .tcp, on: .any)
+        let listener = try NWListener(using: .loopbackOnly, on: .any)
         let ready = expectation(description: "listening")
         var held: [NWConnection] = []
         listener.newConnectionHandler = { held.append($0); $0.start(queue: .main) }
@@ -212,6 +212,15 @@ final class SetupTests: XCTestCase {
 }
 
 // MARK: Shared by the demo tests
+
+extension NWParameters {
+    /// Listeners in tests are for this Mac only, never the network.
+    static var loopbackOnly: NWParameters {
+        let p = NWParameters.tcp
+        p.requiredInterfaceType = .loopback
+        return p
+    }
+}
 
 /// TEST_RUNNER_THEME=light|dark pins the app's theme for screenshots.
 let themeArgs: [String] = ProcessInfo.processInfo.environment["THEME"].map { ["-appearance", $0] } ?? []

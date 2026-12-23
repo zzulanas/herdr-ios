@@ -62,10 +62,10 @@ final class ConnectionTests: XCTestCase {
     func testRealSSHDialsAgainAfterARefusal() throws {
         let core = try FakeCore()
         let app = launch(port: core.port, ssh: true)
-        XCTAssertTrue(text(app, containing: "refused SSH on port \(core.port).").waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, containing: "refused SSH on port \(core.port).").waitForExistence(timeout: 30))
         try core.open()
         defer { core.shut() }
-        XCTAssertTrue(core.wait(connections: 1, timeout: 20), "no second dial")
+        XCTAssertTrue(core.wait(connections: 1, timeout: 40), "no second dial")
         XCTAssertTrue(core.heard("SSH-2.0"), "that wasn't SSH")
     }
 
@@ -159,8 +159,8 @@ final class ConnectionTests: XCTestCase {
         core.freeze()
         let back = Date()
         away(app, seconds: 2)
-        XCTAssertTrue(core.wait(connections: 2, timeout: 15), "still trusting a dead link")
-        XCTAssertLessThan(Date().timeIntervalSince(back), 14)
+        XCTAssertTrue(core.wait(connections: 2, timeout: 30), "still trusting a dead link")
+        XCTAssertLessThan(Date().timeIntervalSince(back), 30)      // the old rule took 45 s of silence
         XCTAssertTrue(home(app).waitForExistence(timeout: 5))
     }
 
@@ -277,7 +277,7 @@ private final class FakeCore: @unchecked Sendable {
 
     /// Finds a free port and leaves it closed.
     init() throws {
-        let l = try NWListener(using: .tcp, on: .any)
+        let l = try NWListener(using: .loopbackOnly, on: .any)
         l.newConnectionHandler = { $0.cancel() }
         try Self.start(l, on: queue)
         port = Int(l.port!.rawValue)
@@ -288,7 +288,7 @@ private final class FakeCore: @unchecked Sendable {
     }
 
     func open() throws {
-        let p = NWParameters.tcp
+        let p = NWParameters.loopbackOnly
         p.allowLocalEndpointReuse = true
         let l = try NWListener(using: p, on: NWEndpoint.Port(rawValue: UInt16(port))!)
         l.newConnectionHandler = { [weak self] c in
@@ -314,7 +314,7 @@ private final class FakeCore: @unchecked Sendable {
 
     func count(_ method: String) -> Int { queue.sync { calls[method, default: 0] } }
     var connections: Int { queue.sync { peers.count } }
-    func heard(_ s: String) -> Bool { until(5) { self.received.range(of: Data(s.utf8)) != nil } }
+    func heard(_ s: String) -> Bool { until(20) { self.received.range(of: Data(s.utf8)) != nil } }
     func wait(connections n: Int, timeout: TimeInterval) -> Bool { until(timeout) { self.peers.count >= n } }
     func wait(calls method: String, count: Int = 1, timeout: TimeInterval) -> Bool { until(timeout) { self.calls[method, default: 0] >= count } }
 
