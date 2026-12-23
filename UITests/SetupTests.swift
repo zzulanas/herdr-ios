@@ -131,7 +131,7 @@ final class SetupTests: XCTestCase {
         let app = launch(host: "127.0.0.1")
         let edit = app.buttons["Edit machine"]
         XCTAssertTrue(edit.waitForExistence(timeout: 15), "no failure screen")
-        XCTAssertTrue(text(app, containing: "127.0.0.1 refused").exists)
+        XCTAssertTrue(text(app, containing: "my-box is up but refused SSH on port").exists)
         shot(app, "connect-failed")
         for port in ["11", "13"] {   // it must work every time, not once
             edit.tap()
