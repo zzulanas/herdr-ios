@@ -305,28 +305,32 @@ private struct TerminalBottomBar: View {
         }
     }
 
-    /// Keeps the draft until the text is delivered; on failure it stays in the
-    /// field and a toast says so (the phone may be reconnecting).
+    /// Keeps the draft unless the text was delivered; a toast says why not.
+    /// `AgentSend` decides how: an agent only ever gets `terminal.send`.
     private func submit() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !sending else { return }
-        let isAgent = store.terminals[address]?.statusWord != nil
-        sending = true
-        Task {
-            var sent = false
-            if isAgent, (try? await store.send(address, text: text)) != nil { sent = true }
-            if !sent, controller.phase == .live {
-                controller.send(text); controller.send([0x0d]); sent = true
-            }
-            sending = false
-            if sent {
-                if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            } else {
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
-                store.toast("Not sent", body: "Not connected to \(store.machineTitle). Your text is still in the box.", level: "error")
+        let program = ProgramCatalog.info(store.programKey(of: address))?.isAgent ?? false
+        switch AgentSend.route(record: store.terminals[address], agentProgram: program,
+                               connected: store.phase == .connected, streamLive: controller.phase == .live) {
+        case .refuse(let why): finish(why, text)
+        case .raw:
+            controller.send(text); controller.send([0x0d])
+            finish(.sent, text)
+        case .agent:
+            sending = true
+            Task {
+                var failure: Error?
+                do { try await store.send(address, text: text) } catch { failure = error }
+                sending = false
+                finish(AgentSend.outcome(of: failure), text)
             }
         }
+    }
+
+    private func finish(_ outcome: AgentSend.Outcome, _ text: String) {
+        if !outcome.keepsDraft, draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
+        store.report(outcome, sendingTo: address)
     }
 
     private func glassIcon(_ symbol: String, label: String, tint: Color? = nil, _ action: @escaping () -> Void) -> some View {
