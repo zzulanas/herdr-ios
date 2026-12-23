@@ -311,11 +311,12 @@ private struct TerminalBottomBar: View {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !sending else { return }
         let program = ProgramCatalog.info(store.programKey(of: address))?.isAgent ?? false
-        switch AgentSend.route(record: store.terminals[address], agentProgram: program,
-                               connected: store.phase == .connected, streamLive: controller.phase == .live) {
+        let route = AgentSend.route(record: store.terminals[address], agentProgram: program,
+                                    connected: store.phase == .connected, streamLive: controller.phase == .live)
+        switch route {
         case .refuse(let why): finish(why, text)
         case .raw:
-            controller.send(text); controller.send([0x0d])
+            if let bytes = AgentSend.typed(text, via: route) { controller.send(bytes) }
             finish(.sent, text)
         case .agent:
             sending = true

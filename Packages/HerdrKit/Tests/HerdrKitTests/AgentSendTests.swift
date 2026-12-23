@@ -27,6 +27,18 @@ import Testing
         }
     }
 
+    /// Seen live: "no" plus Enter on a Bash permission dialog ran the command.
+    @Test(arguments: ["n", "no", "1", "", "no, use the staging database"])
+    func nothingIsTypedAtAnAgentHoweverShort(_ text: String) {
+        for word in ["blocked", "working", "idle", "error"] {
+            let r = AgentSend.route(record: record(word), agentProgram: true, connected: true, streamLive: true)
+            #expect(AgentSend.typed(text, via: r) == nil)
+        }
+        let starting = AgentSend.route(record: record(nil), agentProgram: true, connected: true, streamLive: true)
+        #expect(AgentSend.typed(text, via: starting) == nil)
+        #expect(AgentSend.typed("ls", via: .raw) == Array("ls\r".utf8))
+    }
+
     @Test func nothingIsSentWithoutAConnectionOrARecord() {
         #expect(AgentSend.route(record: record("idle"), agentProgram: true, connected: false, streamLive: true) == .refuse(.notConnected))
         #expect(AgentSend.route(record: record(nil), agentProgram: false, connected: false, streamLive: true) == .refuse(.notConnected))

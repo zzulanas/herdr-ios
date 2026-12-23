@@ -46,6 +46,12 @@ public enum AgentSend {
         return streamLive ? .raw : .refuse(.notConnected)
     }
 
+    /// The bytes to type for `text`: only on the raw route. However short, text
+    /// typed at an agent's dialog can answer it ("n" plus Enter accepts "1. Yes").
+    public static func typed(_ text: String, via route: Route) -> [UInt8]? {
+        route == .raw ? Array(text.utf8) + [0x0d] : nil
+    }
+
     /// What a finished call to the core means (nil = it succeeded).
     public static func outcome(of error: Error?) -> Outcome {
         guard let error else { return .sent }
