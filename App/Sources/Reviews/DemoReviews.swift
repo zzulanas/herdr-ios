@@ -5,7 +5,7 @@ import HerdrKit
 /// Demo review cards: the mock cards HerdrKit's tests use, read from this checkout by a
 /// simulator build, through a stand-in for the machine. Nothing is bundled.
 ///
-/// HERDR_DEMO_REVIEWS picks what there is: "1" (three cards), "many" (six, one answered), "long" (60),
+/// HERDR_DEMO_REVIEWS picks what there is: "1" (three cards), "many" (six, one answered), "long" (60), "styles" (a thousand changes of style in each card's text), "ended" (the first card's agent has exited),
 /// "answered" (three, all answered), "empty", "newer" (an index for a newer app), "slow", "offline", "unloaded" (offline, nothing
 /// saved), or what's wrong with every card: "cut", "missing", "deleted", "unreadable". Unset: no index.
 enum DemoReviews {
@@ -25,6 +25,7 @@ enum DemoReviews {
             return three + [Mock(folder: "change", terminal: "t18", minutesAgo: 50, copy: "-2"), Mock(folder: "report", terminal: "t18", minutesAgo: 55, copy: "-2"),
                             Mock(folder: "question", terminal: "t18", minutesAgo: 58, answered: true, copy: "-2")]
         case "long": return (0..<60).map { Mock(folder: "report", terminal: "t14", minutesAgo: 10 + $0, copy: "-\($0)") }
+        case "ended": return [Mock(folder: "change", terminal: "t17", minutesAgo: 12)]
         case "answered": return three.map { var m = $0; m.answered = true; return m }
         default: return three
         }
@@ -40,6 +41,7 @@ enum DemoReviews {
         card["terminal"] = .string(mock.terminal)
         card["created"] = .number((started.timeIntervalSince1970 - Double(mock.minutesAgo) * 60).rounded())
         if mode == "unreadable" { card["v"] = 2 }
+        if mode == "styles" { card["blocks"] = [["type": "text", "md": .string("Styled: " + String(repeating: "*a* ", count: 990))]] }
         return card
     }
 
@@ -55,7 +57,7 @@ enum DemoReviews {
     }
 
     static let link = ReviewLink { argv in
-        try await Task.sleep(for: .seconds(mode == "slow" ? 2 : 0.05))
+        try await Task.sleep(for: .seconds(mode == "slow" ? 10 : 0.05))
         func done(_ code: Int, _ out: Data = Data()) -> ExecResult { ExecResult(code: code, stdout: out, stderr: Data(), timedOut: false) }
         switch argv[0] {
         case "printenv": return done(0, Data("/home/dev\n".utf8))

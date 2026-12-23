@@ -297,6 +297,11 @@ extension ReviewLoadError {
         case .unreadable(let why), .failed(let why): "Couldn't load this picture: \(why)."
         }
     }
+    /// `retry`, if that can help.
+    func worthRetrying(_ retry: @escaping @MainActor () -> Void) -> (@MainActor () -> Void)? {
+        if isWorthRetrying { return retry }
+        return nil
+    }
     var isWorthRetrying: Bool {
         switch self {
         case .failed, .cut: true

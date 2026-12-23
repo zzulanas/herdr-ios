@@ -108,7 +108,7 @@ final class ReviewTests: XCTestCase {
 
         app.buttons["Open agent"].tap()
         XCTAssertTrue(app.buttons["Open agent"].waitForNonExistence(timeout: 5), "the agent didn't open")
-        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()        // on iPad the sidebar has a bar with buttons too
         XCTAssertTrue(app.buttons["Open agent"].waitForExistence(timeout: 5), "Back doesn't return to the card")
     }
 
@@ -186,6 +186,22 @@ final class ReviewTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Answered"].waitForExistence(timeout: 5), "no way back to all reviews")
     }
 
+    func testAnAgentThatHasExited() {
+        let app = launch("ended", open: "review:change")
+        XCTAssertTrue(app.buttons["Open terminal"].waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, "The agent isn't running any more").exists)
+        saveShot(app, "review-agent-ended", in: self)
+    }
+
+    /// Each change of style nests one text in another: without a limit, that could overflow the stack.
+    func testATextFullOfStyles() {
+        let app = launch("styles", open: "review:change")
+        XCTAssertTrue(text(app, "Styled: a a a").waitForExistence(timeout: 20), "no text")
+        app.swipeUp()
+        XCTAssertEqual(app.state, .runningForeground)
+        saveShot(app, "review-styles", in: self)
+    }
+
     // MARK: States
 
     private func expect(_ s: String, reviews: String, open: String = "review:change", shot: String) {
@@ -224,7 +240,7 @@ final class ReviewTests: XCTestCase {
     // MARK: Large text
 
     func testLargeText() {
-        let large = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
+        let large = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         var app = launch("many", args: large)
         XCTAssertTrue(app.staticTexts["Needs you"].firstMatch.waitForExistence(timeout: 10))
         app.swipeUp(); sleep(1)
@@ -235,5 +251,15 @@ final class ReviewTests: XCTestCase {
         saveShot(app, "large-review-change", in: self)
         app.swipeUp(); app.swipeUp(); sleep(1)
         saveShot(app, "large-review-change-end", in: self)
+        app.terminate()
+        app = launch("many", open: "reviews", args: large)
+        XCTAssertTrue(app.staticTexts["To review"].waitForExistence(timeout: 10))
+        sleep(1)
+        saveShot(app, "large-reviews-all", in: self)
+        app.terminate()
+        app = launch("missing", open: "review:change", args: large)
+        XCTAssertTrue(text(app, "This picture isn't on my-box any more").waitForExistence(timeout: 10))
+        app.swipeUp(); sleep(1)
+        saveShot(app, "large-review-missing", in: self)
     }
 }

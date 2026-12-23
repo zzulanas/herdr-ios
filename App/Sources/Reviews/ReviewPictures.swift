@@ -60,7 +60,7 @@ private struct PictureFooter: View {
         }
         if let error = pictures.first(where: { $0.isPreview && $0.error != nil })?.error {
             ReviewNote(symbol: "photo.badge.exclamationmark", text: "Only a small preview", detail: error.picture(on: store.machineTitle),
-                       retry: error.isWorthRetrying ? retry : nil)
+                       retry: error.worthRetrying(retry))
         }
     }
 }
@@ -211,7 +211,7 @@ private struct CompareSlider: View {
             .coordinateSpace(.named("compare"))
         }
         .aspectRatio(ratio, contentMode: .fit)
-        .frame(maxHeight: tallest)
+        .frame(maxWidth: tallest * ratio)       // by its width, so the border fits the picture
         .clipShape(.rect(cornerRadius: HM.rowRadius))
         .overlay(RoundedRectangle(cornerRadius: HM.rowRadius).strokeBorder(HC.border, lineWidth: 1).allowsHitTesting(false))
         .environment(\.layoutDirection, .leftToRight)
@@ -279,6 +279,7 @@ struct ReviewGallery: View {
                     }
                     .pickerStyle(.segmented)
                     .frame(maxWidth: 220)
+                    .background(.black.opacity(0.62), in: .capsule)     // readable on a light picture too
                 }
                 Spacer()
                 Button { dismiss() } label: {
@@ -286,7 +287,7 @@ struct ReviewGallery: View {
                 }
                 .buttonStyle(.plain)
                 .contentShape(.circle)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .background(.black.opacity(0.62), in: .circle)
                 .accessibilityLabel("Close")
             }
             .padding(.horizontal, 16)
@@ -338,7 +339,7 @@ private struct GalleryPage: View {
     /// Below the bar with Close, which the page reaches under.
     private func previewNote(_ error: ReviewLoadError) -> some View {
         ReviewNote(symbol: "photo.badge.exclamationmark", text: "Only a small preview", detail: error.picture(on: store.machineTitle),
-                   retry: error.isWorthRetrying ? { self.error = nil; attempt += 1 } : nil)
+                   retry: error.worthRetrying { self.error = nil; attempt += 1 })
             .padding(.horizontal, 16)
             .padding(.top, 120)
     }

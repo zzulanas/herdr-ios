@@ -24,7 +24,7 @@ struct ReviewScreen: View {
                 if let card {
                     header(card, answered: entry?.state == .answered)
                     if let ask = card.ask { question(ask, answered: entry?.state == .answered) }
-                    else if entry?.state == .waiting, agent != nil { whereToAnswer }
+                    else if entry?.state == .waiting, let agent { whereToAnswer(agent, asked: false) }
                     ForEach(Array(card.blocks.enumerated()), id: \.offset) { _, block in self.block(block) }
                     if !card.links.isEmpty { links(card.links) }
                 } else {
@@ -88,8 +88,9 @@ struct ReviewScreen: View {
         return parts.joined(separator: " · ")
     }
 
-    private var whereToAnswer: some View {
-        Text("Answer in the agent's terminal.").font(HF.ui(13, relativeTo: .footnote)).foregroundStyle(HC.muted)
+    private func whereToAnswer(_ address: String, asked: Bool) -> some View {
+        Text(!isAgent(address) ? "The agent isn't running any more. Its terminal is still open."
+             : asked ? "Answer in the agent's terminal." : "Reply in the agent's terminal.").font(HF.ui(13, relativeTo: .footnote)).foregroundStyle(HC.muted)
     }
 
     private func question(_ ask: String, answered: Bool) -> some View {
@@ -98,8 +99,8 @@ struct ReviewScreen: View {
             Text(ask).font(HF.ui(17, .semibold)).foregroundStyle(HC.fg)
             if agent == nil, isOnline {
                 Text("Its terminal isn't there any more.").font(HF.ui(13, relativeTo: .footnote)).foregroundStyle(HC.muted)
-            } else if agent != nil, !answered {
-                whereToAnswer
+            } else if let agent, !answered {
+                whereToAnswer(agent, asked: true)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -195,11 +196,12 @@ struct ReviewScreen: View {
         return store.reviews.entry(place).flatMap { store.reviewAgent($0.terminal, created: $0.created, core: place.core) }
     }
 
+    /// Its terminal stays when an agent exits, with a shell in it.
+    private func isAgent(_ address: String) -> Bool { ProgramCatalog.info(store.programKey(of: address))?.isAgent ?? false }
+
     private func openAgent(_ address: String) -> some View {
-        // Its terminal stays when an agent exits, with a shell in it.
-        let isAgent = ProgramCatalog.info(store.programKey(of: address))?.isAgent ?? false
-        return Button { nav.path.append(.terminal(address)) } label: {
-            Text(isAgent ? "Open agent" : "Open terminal").font(HF.ui(16, .semibold)).foregroundStyle(HC.accentFg)
+        Button { nav.path.append(.terminal(address)) } label: {
+            Text(isAgent(address) ? "Open agent" : "Open terminal").font(HF.ui(16, .semibold)).foregroundStyle(HC.accentFg)
                 .frame(maxWidth: 420, minHeight: 50)
         }
         .buttonStyle(.plain)
