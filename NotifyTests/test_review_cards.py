@@ -1,5 +1,6 @@
 """Review cards in App/Resources/Notify/herdr-notify.py: one push per card, never two for one piece of work."""
-import json, os, time, unittest
+import hashlib, importlib.util, json, os, re, time, unittest
+from importlib.machinery import SourceFileLoader
 
 import test_herdr_notify as base
 from test_herdr_notify import DONE, NEEDS, PHONE, ROOT, agent
@@ -10,6 +11,21 @@ FIXTURES = os.path.join(ROOT, "Packages/HerdrKit/Tests/HerdrKitTests/Fixtures/re
 def shared(name):
     with open(os.path.join(FIXTURES, name), encoding="utf-8") as f:
         return json.load(f)
+
+
+REFS = shared("refs.json")
+
+
+def ref(card):
+    return hashlib.sha256(card.encode()).hexdigest()[:16]
+
+
+def herdr_review():
+    path = os.path.join(ROOT, "Tools/herdr-review/herdr-review")
+    spec = importlib.util.spec_from_loader("herdr_review", SourceFileLoader("herdr_review", path))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
 class Box(base.Box):
@@ -55,7 +71,7 @@ class Box(base.Box):
     def known(self, *cards):
         def test():
             known = (self.state().get("reviews") or {}).get("known")
-            return known is not None and all(c in known for c in cards)
+            return known is not None and all(ref(c) in known for c in cards)
         self.until(test, f"{cards} in the state file")
 
     def titles(self):
@@ -74,9 +90,9 @@ class OnePushPerCard(Box):
         aps = r["payload"]["aps"]
         self.assertEqual(aps["alert"], {"title": READY, "body": "They change as you type."})
         self.assertEqual((aps["interruption-level"], aps["sound"]), ("active", "default"))
-        self.assertEqual(r["payload"]["herdr"], {"t": "t1", "core": base.CORE, "name": "devbox", "card": "totals-a1"})
+        self.assertEqual(r["payload"]["herdr"], {"t": "t1", "core": base.CORE, "name": "devbox", "card": ref("totals-a1")})
         # It replaces nothing the agent said, and groups with it.
-        self.assertIn(f"apns-collapse-id: {base.CORE}:review:totals-a1", r["headers"])
+        self.assertIn(f"apns-collapse-id: {base.CORE}:review:" + ref("totals-a1"), r["headers"])
         self.assertEqual(aps["thread-id"], f"{base.CORE}:t1")
 
     def test_long_ids_have_their_own_collapse_id(self):
@@ -99,11 +115,43 @@ class OnePushPerCard(Box):
         with open(os.path.join(self.box, "log")) as f:
             self.assertNotIn("Secret", f.read())
 
+    def test_no_word_of_the_title_leaves_with_detail_off(self):
+        """An id as herdr-review makes it has the title's words in it."""
+        hr = herdr_review()
+        title = "Fire Jane Doe after the audit"
+        cards = [hr.new_id(title, time.time() + i) for i in range(4)]
+        self.assertIn("fire-jane-doe", cards[0])
+        self.write("notify.json", {"detail": False})
+        self.apple(**{"sandbox__" + PHONE: [[503, None], [200, None]]})
+        self.ready(agent("t1", "working"))
+        self.card(cards[0], title=title, summary=title)
+        self.arrives(("t1", "Review ready"))
+        # What goes wrong is logged too: unreadable, not to be opened, answered.
+        self.card(cards[1], title=title, summary=title, v=2)
+        self.known(cards[1])
+        self.apple(**{"sandbox__" + PHONE: [[503, None]]})
+        self.card(cards[2], title=title, summary=title, listed=False)
+        os.rename(self.file(cards[2], "card.json"), self.file(cards[2], "real"))
+        os.symlink("real", self.file(cards[2], "card.json"))
+        self.list()
+        self.card(cards[3], title=title, summary=title)
+        self.known(cards[2], cards[3])
+        self.assertEqual({r["payload"]["herdr"]["card"] for r in self.requests()}, {ref(cards[0]), ref(cards[3])})
+        self.stop()
+        said = {"requests": json.dumps(self.requests()), "state": json.dumps(self.state())}
+        for name in ("log", "hc.log"):
+            with open(os.path.join(self.box, name)) as f:
+                said[name] = f.read()
+        for what in ("gave up", "newer than", "review:" + ref(cards[0]), "OSError"):
+            self.assertIn(what, said["log"])
+        for name, text in said.items():
+            self.assertIsNone(re.search(r"fire|jane|doe\b|after|audit", text, re.I), name)
+
     def test_a_card_without_a_terminal(self):
         self.ready(agent("t1", "working"))
         self.card("totals-a1", terminal=None)
         r = self.until(self.requests, "push")[0]
-        self.assertEqual(r["payload"]["herdr"], {"core": base.CORE, "name": "devbox", "card": "totals-a1"})
+        self.assertEqual(r["payload"]["herdr"], {"core": base.CORE, "name": "devbox", "card": ref("totals-a1")})
 
     def test_turned_off(self):
         self.write("notify.json", {"reviews": False})
@@ -227,6 +275,43 @@ class Restarts(Box):
             m.Watcher(m.Sender(None, {}, core), {}, core).store()
 
 
+class LongLists(Box):
+    def test_only_the_newest_100_are_read(self):
+        m = base.load_script(self.home)
+        cards = [{"id": f"card-{i}", "title": "T", "kind": "change", "created": 5, "state": "waiting"} for i in range(5000)]
+        entries = m.check_index({"v": 1, "cards": cards})
+        self.assertEqual([e.id for e in entries.values()], [f"card-{i}" for i in range(100)])
+
+    def test_needs_you_is_dropped_last(self):
+        m = base.load_script(self.home)
+        m.log = lambda *a: None
+        core = m.Core()
+        sender = m.Sender(None, {}, core)
+        watcher = m.Watcher(sender, {}, core)
+        m.save = lambda *a: None
+        watcher.cards.known = {}
+        sender.put(m.Job("blocked", "t0", agent("t0")))
+        sender.put(m.Job("done", "t1", agent("t1")))
+        for i in range(m.QUEUE):
+            sender.put(m.Job("review", f"{i:016x}"))
+        self.assertEqual(len(sender.jobs), m.QUEUE)
+        self.assertEqual(list(sender.jobs)[:3], ["t0", "t1", f"review:{2:016x}"])
+        for i in range(m.QUEUE):
+            sender.put(m.Job("blocked", f"t{i + 2}", agent(f"t{i + 2}")))
+        self.assertEqual({j.kind for j in sender.jobs.values()}, {"blocked"})
+
+    def test_a_list_that_breaks_the_reader_stops_nothing(self):
+        broken = base.LAUNCH.replace("m.run()", "def no(): raise RecursionError\nm.read_index = no\nm.run()")
+        self.start(launch=broken)
+        self.connect(agent("t1", "working"))
+        self.card("totals-a1")
+        self.says("t1", "blocked")
+        self.arrives(("t1", NEEDS))
+        self.says("t1", "idle")
+        self.arrives(("t1", NEEDS), ("t1", DONE))
+        self.assertIsNone(self.service.poll())
+
+
 class NothingToReview(Box):
     def slow(self):
         """The push takes a try that fails, then a while."""
@@ -298,6 +383,49 @@ class OneWorkOnePush(Box):
         self.known("totals-a1")
         self.heard("t1", "idle", 1)
         self.assertEqual(self.titles(), [READY])
+
+    def test_a_card_stands_in_once(self):
+        """Its time is in whole seconds, so work begun in the same one looks like the card's."""
+        self.ready(agent("t1", "idle"))
+        self.says("t1", "working")
+        self.card("totals-a1")
+        self.says("t1", "idle")
+        self.heard("t1", "idle", 1)
+        self.says("t1", "working")
+        self.says("t1", "idle")
+        self.arrives(("t1", READY), ("t1", DONE))
+
+    def test_a_date_in_the_future_is_now(self):
+        self.ready(agent("t1", "idle"))
+        self.card("totals-a1", ago=-10 ** 9)     # while nothing runs in t1
+        self.known("totals-a1")
+        self.restart()
+        self.connect(agent("t1", "idle"))
+        self.start()
+        self.says("t1", "working")
+        self.says("t1", "idle")
+        self.arrives(("t1", READY), ("t1", DONE))
+
+    def test_a_list_that_names_another_terminal_holds_nothing_back(self):
+        self.ready(agent("t1", "idle"), agent("t2", "idle"))
+        self.says("t2", "working")
+        self.card("totals-a1", listed=False)
+        self.cards[0]["terminal"] = "t2"
+        self.list()
+        self.says("t2", "idle")
+        self.until(lambda: len(self.arrived()) == 2, "2 pushes")
+        self.assertEqual(sorted(self.titles()), [DONE, READY])
+
+    def test_finished_comes_if_the_cards_push_fails_after_it(self):
+        self.apple(**{"sandbox__" + PHONE: [[503, None]] * 4 + [[200, None]]})
+        self.start(retries="0.2,0.2,0.2")
+        self.connect(agent("t1", "idle"))
+        self.known()
+        self.says("t1", "working")
+        self.card("totals-a1")
+        self.until(self.requests, "attempt")
+        self.says("t1", "idle")
+        self.arrives(("t1", DONE))
 
     def test_needs_you_is_never_held_back(self):
         self.ready(agent("t1", "idle"))
@@ -407,7 +535,7 @@ class Reading(Box):
             card = dict(file["base"], **case["change"])
             with self.subTest(case["why"]):
                 expected = dict(card, **case["reads_as"])
-                self.assertEqual(self.read(card), (expected["title"], expected["summary"]))
+                self.assertEqual(self.read(card)[:2], (expected["title"], expected["summary"]))
 
     def test_the_list(self):
         file = shared("index.json")
@@ -416,6 +544,11 @@ class Reading(Box):
         for case in file["bad"]:
             with self.subTest(case):
                 self.assertIsNotNone(self.reason(self.m.check_index, case["index"]))
+
+    def test_refs(self):
+        """The app's tests read the same file."""
+        for c in REFS["cards"]:
+            self.assertEqual(self.m.card_ref(c["id"]), c["ref"])
 
     def test_files_it_does_not_follow_or_wait_for(self):
         for card in ("link", "pipe", "big", "half", "wrong-id"):

@@ -762,7 +762,8 @@ final class AppStore {
         stopAsking()
         let core = hello?.coreID, tapped = tap.card == nil ? "agent" : "review"
         switch tap.next(.init(machines: machines, active: activeMachineID, core: core, connected: phase == .connected,
-                              stopped: stoppedByHand, terminals: Set(terminals.keys), listed: listedMachines)) {
+                              stopped: stoppedByHand, terminals: Set(terminals.keys), listed: listedMachines,
+                              cards: core.map { reviews.ids($0) } ?? [])) {
         case .open(let address):
             dropPendingOpen()
             opening = .terminal(address)
@@ -770,6 +771,24 @@ final class AppStore {
             // Its screen says so if it was deleted, or can't be loaded.
             dropPendingOpen()
             opening = .review(.init(core: core, card: card))
+        case .missingCard(let core):
+            // The list may be behind, or not read yet.
+            let question = tapInHand.ask()
+            settling = Task {
+                let answered = await reviews.read()
+                if !answered { await waitForLostLink() }
+                guard stillAsking(question, core) else { return }
+                if let id = reviews.ids(core).first(where: { ReviewCard.ref($0) == tap.card }) {
+                    dropPendingOpen()
+                    opening = .review(.init(core: core, card: id))
+                } else if !answered {
+                    giveUp("Couldn't open that review", "No answer from \(machineTitle). Tap it again.")
+                } else if case .unreadable(let why) = reviews.list {
+                    giveUp("Couldn't open that review", "This version can't read the reviews on \(machineTitle): \(why)")
+                } else {
+                    giveUp("That review is gone", "It isn't on \(machineTitle) any more.")
+                }
+            }
         case .wait:
             break
         case .askForMachines:

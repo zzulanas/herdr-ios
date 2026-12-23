@@ -76,7 +76,7 @@ struct MainView: View {
             guard let route else { return }
             store.opening = nil
             closeSheets()
-            if nav.split ? nav.selection != route : nav.path.last != route { nav.open(route) }
+            if nav.split ? nav.selection != route || !nav.path.isEmpty : nav.path.last != route { nav.open(route) }
         }
         #if DEBUG
         .task(id: store.spaces.isEmpty) { debugOpen() }

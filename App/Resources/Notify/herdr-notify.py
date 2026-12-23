@@ -538,13 +538,20 @@ def dialog_detail(lines):
 # What a push needs of a card, by the rules of Tools/herdr-review and with its reasons. A card is
 # untrusted: an agent may have copied its text from anywhere. Pictures are never opened.
 
+LISTED = 100               # the newest cards are enough: herdr-review keeps no more
 REVIEWS = "herdr-reviews"  # the core's document that lists the cards
 CARDS = os.path.join(HOME, ".local/share/herdr/reviews")
 CARD_BYTES = 64 * 1024
 CARD_ID = re.compile(r"(?!-)[a-z0-9-]{1,100}")
 TERMINAL = re.compile(r"[A-Za-z0-9._/-]{1,64}")
 Entry = collections.namedtuple("Entry", "id terminal created waiting")  # created: seconds
-Card = collections.namedtuple("Card", "title summary")
+Card = collections.namedtuple("Card", "title summary terminal created")
+
+
+def card_ref(card):
+    """What a card is called outside this machine, in the log and in the state file. Its id has
+    words of its title in it. The app finds the card by the same hash."""
+    return hashlib.sha256(card.encode()).hexdigest()[:16]
 
 
 class NoAnswer(Exception):
@@ -606,11 +613,19 @@ def parse_card(data):
 
 def check_card(value):
     check_version(value.get("v"))
-    return Card(card_text(value.get("title"), "title", 120, 1), card_text(value.get("summary"), "summary", 400, 4))
+    return Card(card_text(value.get("title"), "title", 120, 1), card_text(value.get("summary"), "summary", 400, 4),
+                value.get("terminal"), value.get("created"))
 
 
 def read_card(card):
     """A card that still waits for an answer; None if it was answered or deleted."""
+    try:
+        return open_card(card)
+    except OSError as e:
+        raise OSError(e.errno, e.strerror) from None  # without the path: it has the id in it
+
+
+def open_card(card):
     try:
         folder = os.open(os.path.join(CARDS, card), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -639,7 +654,7 @@ def read_card(card):
 
 
 def check_index(value):
-    """The readable entries of the list, newest first. One it can't read is skipped."""
+    """The newest cards by their `card_ref`, newest first. One it can't read is skipped."""
     if value is None:
         return {}
     if not isinstance(value, dict):
@@ -648,7 +663,7 @@ def check_index(value):
     if not isinstance(value.get("cards"), list):
         raise ValueError("cards: must be a list")
     entries = {}
-    for e in value["cards"]:
+    for e in value["cards"][:LISTED]:
         if not isinstance(e, dict):
             continue
         card, terminal, created = e.get("id"), e.get("terminal"), e.get("created")
@@ -660,7 +675,7 @@ def check_index(value):
                 and 1 <= created <= 253402300799 and created == int(created)
                 and e.get("kind") in ("change", "report", "question") and e.get("state") in ("waiting", "answered")
                 and (terminal is None or isinstance(terminal, str) and TERMINAL.fullmatch(terminal))):
-            entries.setdefault(card, Entry(card, terminal, int(created), e["state"] == "waiting"))
+            entries.setdefault(card_ref(card), Entry(card, terminal, int(created), e["state"] == "waiting"))
     return entries
 
 
@@ -735,7 +750,7 @@ def card_payload(entry, card, core, cfg):
     alert = {"title": "Review ready" + (f": {cut(card.title, 120)}" if detail else ""),
              "body": cut(next(l for l in card.summary.split("\n") if l.strip()), 200) if detail else "Open Herdr to see it"}
     # "t" too: an app that doesn't know about cards opens the agent.
-    return pack(alert, "active", 0.7, entry.terminal, core, card=entry.id)
+    return pack(alert, "active", 0.7, entry.terminal, core, card=card_ref(entry.id))
 
 
 def pack(alert, level, score, address, core, **more):
@@ -768,7 +783,7 @@ class Core:
 
 
 class Job:
-    """A push to send. `address` is the agent's, or a review card's id."""
+    """A push to send. `address` is the agent's, or a review card's `card_ref`."""
     def __init__(self, kind, address, rec=None, check_age=False, began=None, heard=0):
         self.kind, self.address, self.rec = kind, address, rec and dict(rec)
         self.key = f"review:{address}" if kind == "review" else address  # also its collapse id: a card replaces only itself
@@ -803,11 +818,12 @@ class Sender:
     def put(self, job):
         with self.lock:
             self.jobs.pop(job.key, None)
-            if len(self.jobs) >= QUEUE:
-                old = next(iter(self.jobs))
-                log(f"too many pushes waiting: dropped {old}")
-                self.finish(self.jobs[old], lost=True)
             self.jobs[job.key] = job
+            if len(self.jobs) > QUEUE:
+                # The oldest of the least important ones; maybe the new one itself.
+                old = min(self.jobs.values(), key=lambda j: ("review", "done", "blocked").index(j.kind))
+                log(f"too many pushes waiting: dropped {old.key}")
+                self.finish(old, lost=True)
             self.lock.notify_all()
 
     def cancel(self, key, kind=None):
@@ -840,7 +856,7 @@ class Sender:
         """The job to do now, or None and how long to wait for one."""
         now, jobs = time.monotonic(), [j for j in self.jobs.values() if j.afar == afar]
         for j in jobs:
-            if j.due <= now and j.kind == "done" and self.cards and not self.cards.caught_up(j):
+            if j.due <= now and j.kind == "done" and self.cards and self.cards.undecided(j):
                 j.due = now + 0.1  # a card may say it better
         ready = [j for j in jobs if j.due <= now]
         if ready:
@@ -888,7 +904,8 @@ class Sender:
         if job.kind != "review" and not self.still_true(job):
             log(f"skip {job.address}: {'no longer waiting' if job.kind == 'blocked' else 'working again, or finished long ago'}")
             return False
-        log(f"push {job.key}: {payload['aps']['alert']['title']}" + (f" (try {job.tries + 1})" if job.tries else ""))
+        title = "Review ready" if job.kind == "review" else payload["aps"]["alert"]["title"]
+        log(f"push {job.key}: {title}" + (f" (try {job.tries + 1})" if job.tries else ""))
         left = set()
         for path, device in devices:
             if not self.current(job):
@@ -929,9 +946,12 @@ class Cards:
     """One push per review card. The core says when its list of cards changed; a thread reads it
     then, because that takes a moment.
 
-    `known` are the cards you were told about, or that needed no push. The state file holds them,
+    Cards go by their `card_ref`. `known` are those you were told about, or that needed no push. The state file holds them,
     so a card published or still unsent while this service was down is new. The first time, what
     was published before `since` stays quiet.
+
+    `at` is when a listed card was published, ms: what it says itself, but not later than when it
+    was first seen. 0 once it has stood in for a "finished", which it does for one piece of work.
     """
     def __init__(self, sender, cfg, core):
         self.sender, self.cfg, self.core, self.lock = sender, cfg, core, sender.lock
@@ -941,7 +961,7 @@ class Cards:
         self.start_over()
 
     def start_over(self):
-        self.entries, self.known, self.since = {}, None, now_ms()
+        self.entries, self.at, self.known, self.since = {}, {}, None, now_ms()
         self.age = getattr(self, "age", 0) + 1
 
     def restore(self, s):
@@ -949,9 +969,11 @@ class Cards:
             self.since = s["since"]
             if isinstance(s.get("known"), list):
                 self.known = dict.fromkeys(c for c in s["known"] if isinstance(c, str))
+            if isinstance(s.get("at"), dict):
+                self.at = {c: t for c, t in s["at"].items() if type(t) is int}
 
     def saved(self):
-        return {"since": self.since, "known": None if self.known is None else list(self.known)}
+        return {"since": self.since, "known": None if self.known is None else list(self.known), "at": self.at}
 
     def start(self):
         threading.Thread(target=ends_with_me, args=(self.work, "the reader of review cards"), daemon=True).start()
@@ -971,15 +993,17 @@ class Cards:
             try:
                 entries = read_index()
                 failed = 0
-            except ValueError as e:
-                log(f"can't read the list of review cards: {e}")
-                entries = None  # until it changes
             except NoAnswer as e:
                 if not failed:
                     log(f"can't read the list of review cards: {e}; trying again")
-                time.sleep(min(RESTART * 2 ** failed, 60))
+                with self.lock:
+                    # Not longer than until the core says something new about it: then it's back.
+                    self.lock.wait_for(lambda: self.heard != heard, min(RESTART * 2 ** failed, 60))
                 failed = min(failed + 1, 10)
                 continue
+            except Exception as e:  # whatever is in the list, it mustn't stop the other pushes
+                log(f"can't read the list of review cards: {e if type(e) is ValueError else type(e).__name__}")
+                entries = None  # until it changes
             with self.lock:
                 if age != self.age:
                     continue  # it was another core's
@@ -993,6 +1017,7 @@ class Cards:
             if card not in entries:
                 self.sender.cancel(f"review:{card}")
         self.entries = entries
+        self.at = {card: self.at.get(card, min(e.created * 1000 + 999, now_ms())) for card, e in entries.items()}
         if self.known is None:
             self.known = dict.fromkeys(c for c, e in entries.items() if e.created * 1000 + 999 < self.since)
         for card, e in reversed(entries.items()):
@@ -1018,7 +1043,7 @@ class Cards:
         with self.lock:
             entry = self.entries.get(card)
         try:
-            found = read_card(card) if entry and entry.waiting else None
+            found = read_card(entry.id) if entry and entry.waiting else None
         except ValueError as e:
             log(f"skip review {card}: {e}")
             return None
@@ -1027,24 +1052,36 @@ class Cards:
             return None
         return card_payload(entry, found, self.core, self.cfg)
 
-    def caught_up(self, job):
-        """Whether the cards published before this job was made are known."""
-        return self.read >= job.heard or time.monotonic() - job.queued > PATIENCE
+    def undecided(self, job):
+        """Whether it's too early to say if a card stands in for this "finished"."""
+        if self.read < job.heard and time.monotonic() - job.queued <= PATIENCE:
+            return True  # one published before it may not be known yet
+        return any(f"review:{card}" in self.sender.jobs for card in self.published_in(job))  # its push may still fail
+
+    def published_in(self, job):
+        """The cards from the work that just finished, that you're told about and haven't answered."""
+        if job.began is None:
+            return []
+        return [card for card, e in self.entries.items() if e.waiting and e.terminal == job.address
+                and card not in self.lost and self.at[card] >= max(job.began, self.since)]
 
     def cover(self, job):
-        """Whether a card you're told about, and haven't answered, is from the work that just finished."""
-        if job.began is None:
-            return False
+        """Whether such a card stands in for this "finished"."""
         with self.lock:
-            mine = [e.id for e in self.entries.values() if e.waiting and e.terminal == job.address and e.id not in self.lost
-                    and e.created * 1000 + 999 >= max(job.began, self.since)]
-        for card in mine:
+            mine = {card: self.entries[card] for card in self.published_in(job)}
+        covered = False
+        for e in mine.values():
             try:
-                if read_card(card):
-                    return True
+                found = read_card(e.id)
+                # The card itself must say the same: the list could name any terminal.
+                covered = covered or found is not None and (found.terminal, found.created) == (e.terminal, e.created)
             except (ValueError, OSError):
                 pass  # there's no push about this one
-        return False
+        if covered:
+            with self.lock:
+                self.at.update((card, 0) for card in mine if card in self.at)
+                self.store()
+        return covered
 
 
 Mark = collections.namedtuple("Mark", "word turn")  # `turn` goes up each time the agent stops working
@@ -1096,7 +1133,7 @@ class Watcher:
         self.seen = dict(self.told)
         self.since = {m: t for m, t in since.items() if type(t) is int}
         self.core.id = s.get("core") if isinstance(s.get("core"), str) else None
-        # New in 2.1.0, which 2.0.0 ignores and drops.
+        # New in 2.1.0; 2.0.0 ignores and drops it.
         began = s.get("began")
         self.began = {a: t for a, t in began.items() if type(t) is int} if isinstance(began, dict) else {}
         with contextlib.suppress(OSError):

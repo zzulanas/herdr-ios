@@ -128,8 +128,9 @@ final class MachineIdentityTests: XCTestCase {
 
     // MARK: Pushes about a review
 
-    private static let card = "20261223-0800-checkout-totals-update-instantly-a1b2c3d4"
-    private func review(_ core: String, _ name: String) -> String { payload("t16", core: core, name: name, card: Self.card) }
+    /// What a push calls the mock card "Checkout totals…" (see refs.json).
+    private static let card = "912278e18deeed74"
+    private func review(_ core: String, _ name: String, card: String = Self.card) -> String { payload("t16", core: core, name: name, card: card) }
     private func reviewIsOpen(_ timeout: TimeInterval = 10) -> Bool {
         app.navigationBars["Change"].waitForExistence(timeout: timeout) && app.buttons["Approve"].waitForExistence(timeout: 10)
             && app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Checkout totals'")).firstMatch.exists
@@ -168,6 +169,15 @@ final class MachineIdentityTests: XCTestCase {
         XCTAssertTrue(text("This review was deleted").waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["Approve"].exists, "it can still be answered")
         shot("tap-review-gone")
+    }
+
+    func testAReviewThatIsNotListedAnyMore() {
+        launch(tap: review(Self.my, "my-box", card: "0123456789abcdef"), env: ["HERDR_DEMO_REVIEWS": "1"])
+        leaveAndTap()
+        XCTAssertTrue(text("That review is gone").waitForExistence(timeout: 10))
+        shot("tap-review-not-listed")
+        XCTAssertFalse(app.buttons["Approve"].exists, "another card opened")
+        XCTAssertFalse(anyAgentOpen, "the agent opened instead")
     }
 
     func testAReviewOnAnUnknownMachine() {

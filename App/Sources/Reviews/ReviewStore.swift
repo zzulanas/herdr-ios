@@ -56,6 +56,11 @@ final class ReviewStore {
         return i.cards.first { $0.id == place.card }
     }
 
+    /// The cards listed for a core, as far as this phone knows.
+    func ids(_ core: String) -> [String] {
+        if case .index(let i) = lists[core] { i.cards.map(\.id) } else { [] }
+    }
+
     /// Reads the index again. Calls during a read end in one more read.
     func refresh() {
         readAgain = true
@@ -77,7 +82,7 @@ final class ReviewStore {
     }
 
     /// False: it failed, though connected.
-    private func read() async -> Bool {
+    func read() async -> Bool {
         guard let app, let core, app.phase == .connected else { return true }
         do {
             let doc = try await document(app)

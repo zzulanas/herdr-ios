@@ -8,7 +8,7 @@ public struct PendingOpen: Equatable, Sendable {
     /// What that core calls itself, to show.
     public let name: String?
     public let address: String
-    /// The id of the review card to show instead of the agent; `address` may be empty then.
+    /// The `ReviewCard.ref` of the card to show instead of the agent; `address` may be empty then.
     public let card: String?
 
     public init(core: String?, name: String? = nil, address: String, card: String? = nil) {
@@ -19,12 +19,12 @@ public struct PendingOpen: Equatable, Sendable {
     }
 
     /// From a push's `userInfo`: `"herdr": {"t": address, "core": core id, "name": machine name}`,
-    /// with `"card": card id` if it's about a review. A card that can't be looked up, for want of a
-    /// core or a proper id, leaves its agent to open.
+    /// with `"card": ReviewCard.ref` if it's about a review. A card that can't be looked up, for want of a
+    /// core or a proper hash, leaves its agent to open.
     public init?(push userInfo: [AnyHashable: Any]) {
         guard let h = userInfo["herdr"] as? [String: Any] else { return nil }
         let core = (h["core"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let card = core == nil ? nil : (h["card"] as? String).flatMap { ReviewCard.isID($0) ? $0 : nil }
+        let card = core == nil ? nil : (h["card"] as? String).flatMap { ReviewCard.isRef($0) ? $0 : nil }
         let t = h["t"] as? String ?? ""
         guard !t.isEmpty || card != nil else { return nil }
         self.init(core: core, name: h["name"] as? String, address: t, card: card)
@@ -43,19 +43,23 @@ public struct PendingOpen: Equatable, Sendable {
         public var terminals: Set<String>
         /// The machines that core has added: core id -> its name for them. Nil: not asked yet.
         public var listed: [String: String]?
+        /// The ids of the review cards the app has listed for that core.
+        public var cards: [String]
 
         public init(machines: [MachineConfig], active: UUID?, core: String?, connected: Bool,
-                    stopped: Bool = false, terminals: Set<String>, listed: [String: String]? = nil) {
+                    stopped: Bool = false, terminals: Set<String>, listed: [String: String]? = nil, cards: [String] = []) {
             self.machines = machines; self.active = active; self.core = core; self.connected = connected
-            self.stopped = stopped; self.terminals = terminals; self.listed = listed
+            self.stopped = stopped; self.terminals = terminals; self.listed = listed; self.cards = cards
         }
     }
 
     public enum Step: Equatable, Sendable {
         /// Show this address on the active machine.
         case open(String)
-        /// Show this review card, which is the active machine's.
+        /// Show this review card, by its id; it is the active machine's.
         case review(core: String, card: String)
+        /// The right core is connected, but the app's list of its cards doesn't have this one.
+        case missingCard(core: String)
         /// Nothing can be said before the active machine is connected.
         case wait
         /// Ask the connected core which machines it has added, then decide again.
@@ -79,7 +83,10 @@ public struct PendingOpen: Equatable, Sendable {
         var s = s
         if s.stopped, !s.connected { s.core = nil; s.terminals = [] }
         guard let core else { return s.core == nil ? .wait : .open(address) }
-        if let card, s.core == core { return .review(core: core, card: card) }
+        if let card, s.core == core {
+            if let id = s.cards.first(where: { ReviewCard.ref($0) == card }) { return .review(core: core, card: id) }
+            return s.connected ? .missingCard(core: core) : .wait
+        }
         if s.core == core {
             if s.terminals.contains(address) { return .open(address) }
             return s.connected ? .missing(address) : .wait

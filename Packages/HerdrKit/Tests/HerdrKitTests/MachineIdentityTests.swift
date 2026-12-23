@@ -81,30 +81,50 @@ final class PendingOpenTests: XCTestCase {
 
     // MARK: Review cards
 
+    private static let ref = ReviewCard.ref("totals-a1")
     private func review(from core: String?, _ t: String = "t4") -> PendingOpen {
-        PendingOpen(core: core, name: "a-box", address: t, card: "totals-a1")
+        PendingOpen(core: core, name: "a-box", address: t, card: Self.ref)
+    }
+
+    /// The notifier's tests read the same file.
+    func testRefs() throws {
+        let file = Bundle.module.resourceURL!.appendingPathComponent("Fixtures/reviews/refs.json")
+        let json = try JSONValue.parse(Data(contentsOf: file))
+        let cards = try XCTUnwrap(json["cards"].array)
+        XCTAssertGreaterThan(cards.count, 4)
+        for c in cards {
+            let id = try XCTUnwrap(c["id"].string)
+            XCTAssertEqual(ReviewCard.ref(id), c["ref"].string, id)
+            XCTAssertTrue(ReviewCard.isRef(ReviewCard.ref(id)))
+        }
+        for bad in try XCTUnwrap(json["bad"].array) { XCTAssertFalse(ReviewCard.isRef(try XCTUnwrap(bad.string)), "\(bad)") }
     }
 
     func testReadsPushesAboutReviews() {
         func read(_ herdr: [String: Any]) -> PendingOpen? { PendingOpen(push: ["herdr": herdr]) }
-        XCTAssertEqual(read(["t": "t4", "core": "core-my", "name": "my-box", "card": "totals-a1"]),
-                       PendingOpen(core: "core-my", name: "my-box", address: "t4", card: "totals-a1"))
-        XCTAssertEqual(read(["core": "core-my", "card": "totals-a1"]), PendingOpen(core: "core-my", address: "", card: "totals-a1"),
+        XCTAssertEqual(read(["t": "t4", "core": "core-my", "name": "my-box", "card": Self.ref]),
+                       PendingOpen(core: "core-my", name: "my-box", address: "t4", card: Self.ref))
+        XCTAssertEqual(read(["core": "core-my", "card": Self.ref]), PendingOpen(core: "core-my", address: "", card: Self.ref),
                        "a card published outside an agent")
-        // An id becomes a folder name, so a bad one is never used: the agent opens.
-        for bad in ["", "../x", "A", "a/b", "-a", String(repeating: "a", count: 101)] {
+        // Anything but a hash is never looked up: the agent opens.
+        for bad in ["", "../x", "totals-a1", Self.ref.uppercased(), Self.ref + "0"] {
             XCTAssertEqual(read(["t": "t4", "core": "core-my", "card": bad]), PendingOpen(core: "core-my", address: "t4"), bad)
             XCTAssertNil(read(["core": "core-my", "card": bad]), bad)
         }
         XCTAssertEqual(read(["t": "t4", "core": "core-my", "card": 7]), PendingOpen(core: "core-my", address: "t4"))
-        XCTAssertEqual(read(["t": "t4", "card": "totals-a1"]), PendingOpen(core: nil, address: "t4"), "nobody knows whose card it is")
+        XCTAssertEqual(read(["t": "t4", "card": Self.ref]), PendingOpen(core: nil, address: "t4"), "nobody knows whose card it is")
     }
 
     func testAReviewOpensOnItsOwnMachine() {
         let here = PendingOpen.Step.review(core: "core-my", card: "totals-a1")
-        XCTAssertEqual(review(from: "core-my").next(at()), here)
-        XCTAssertEqual(review(from: "core-my", "t9").next(at()), here, "its agent may be gone")
-        XCTAssertEqual(review(from: "core-my").next(at { $0.connected = false }), here, "it may be on this phone")
+        let cards = ["other-a1", "totals-a1"]
+        XCTAssertEqual(review(from: "core-my").next(at { $0.cards = cards }), here)
+        XCTAssertEqual(review(from: "core-my", "t9").next(at { $0.cards = cards }), here, "its agent may be gone")
+        XCTAssertEqual(review(from: "core-my").next(at { $0.cards = cards; $0.connected = false }), here, "it may be on this phone")
+        XCTAssertEqual(review(from: "core-my").next(at { $0.cards = ["other-a1"] }), .missingCard(core: "core-my"))
+        XCTAssertEqual(review(from: "core-my").next(at { $0.connected = false }), .wait, "the list may be behind")
+        // The same card name on another machine is another card.
+        XCTAssertEqual(review(from: "core-other").next(at { $0.cards = cards }), .connect(other.id))
         XCTAssertEqual(review(from: "core-my").next(at { $0.connected = false; $0.stopped = true }), .wait)
         // my-box lists other-box and its agent, but doesn't have its cards.
         XCTAssertEqual(review(from: "core-other", "t7").next(at()), .connect(other.id))

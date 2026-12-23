@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // Review cards: a short visual summary of finished work that an agent publishes
@@ -39,6 +40,15 @@ public struct ReviewCard: Equatable, Sendable {
     }
 
     public static let version = 1
+
+    /// What a push calls a card: its id has words of its title in it, which a push may have to
+    /// leave out. The notifier makes the same hash (`card_ref`).
+    public static func ref(_ id: String) -> String {
+        SHA256.hash(data: Data(id.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+    static func isRef(_ s: String) -> Bool {
+        s.utf8.count == 16 && s.utf8.allSatisfy { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains($0) }
+    }
 
     /// An id becomes a folder name, so nothing but a-z, 0-9 and "-".
     public static func isID(_ s: String) -> Bool {
