@@ -9,17 +9,33 @@ Files (all under ~/.config/herdr-ios):
   apns.json      {"key_id", "team_id", "bundle_id", "key_path"}  (the app writes it)
   AuthKey.p8     your APNs auth key (chmod 600)
   devices/*.json {"token", "env": "sandbox"|"production", "name"}  (one per phone)
-  notify.json    optional: {"on": ["blocked", "done"], "subagents": false}
+  notify.json    optional: {"on": ["blocked", "done"], "subagents": false, "detail": true}
+                 "detail": false keeps what the agent's screen and title say off the
+                 lock screen
+  notify-state.json  what you were already told, kept across restarts (this script writes it)
 
 Usage: herdr-notify.py            run (systemd user service herdr-notify)
        herdr-notify.py --test     send a test notification to every phone
+       herdr-notify.py --version  print the version
+
+Two threads. The main one follows events and only updates memory and the state
+file, so it never falls behind. The Sender reads screens and talks to Apple.
 """
-import base64, glob, json, os, re, subprocess, sys, time
+import base64, collections, glob, hashlib, json, os, re, subprocess, sys, threading, time, unicodedata
+
+VERSION = "2.0.0"
 
 HOME = os.path.expanduser("~")
 DIR = os.path.join(HOME, ".config", "herdr-ios")
+STATE = os.path.join(DIR, "notify-state.json")
 HC = next((p for p in [os.path.join(HOME, ".local/bin/hc"), "/usr/local/bin/hc", "/usr/bin/hc"] if os.path.exists(p)), "hc")
 BUSY = {"working", "blocked"}
+WAITING = {"blocked", "error"}
+RESTART = 5                   # seconds before following `hc events` again
+RETRIES = (3, 15, 60, 240)    # seconds before each new try of a failed push
+QUEUE = 200                   # agents with a push waiting; past it the oldest is dropped
+DELAYED = 5                   # seconds in the queue after which "finished" is checked again
+STALE = 10 * 60               # a turn that ended longer ago than this, unseen, is old news
 
 
 def log(*a):
@@ -28,13 +44,29 @@ def log(*a):
 
 def load(path, default):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
     except Exception:
         return default
 
 
+def save(path, value):
+    """Replaces `path` in one step, readable only by you."""
+    tmp = path + ".tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(value, f)
+    os.replace(tmp, path)
+
+
+def config():
+    cfg = load(os.path.join(DIR, "notify.json"), {})
+    return cfg if isinstance(cfg, dict) else {}
+
+
 # ---------------------------------------------------------------- APNs
+
+HOSTS = {"sandbox": "https://api.sandbox.push.apple.com", "production": "https://api.push.apple.com"}
+
 
 def b64url(b):
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
@@ -48,13 +80,23 @@ def der_to_raw(sig):
     return r.lstrip(b"\0").rjust(32, b"\0") + s.lstrip(b"\0").rjust(32, b"\0")
 
 
+def curl_quote(s):
+    """A value in a curl config file."""
+    for a, b in (("\\", "\\\\"), ('"', '\\"'), ("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t")):
+        s = s.replace(a, b)
+    return f'"{s}"'
+
+
+Reply = collections.namedtuple("Reply", "code reason at")  # at: when Apple saw the token die (410), ms
+
+
 class APNs:
     def __init__(self):
         self.cfg = load(os.path.join(DIR, "apns.json"), None)
         self.jwt, self.jwt_at = None, 0
 
     def ready(self):
-        return bool(self.cfg and all(self.cfg.get(k) for k in ("key_id", "team_id", "bundle_id")))
+        return bool(isinstance(self.cfg, dict) and all(self.cfg.get(k) for k in ("key_id", "team_id", "bundle_id")))
 
     def token(self):
         if self.jwt and time.time() - self.jwt_at < 50 * 60:
@@ -75,30 +117,116 @@ class APNs:
         self.jwt, self.jwt_at = f"{head}.{body}.{b64url(der_to_raw(der))}", time.time()
         return self.jwt
 
-    def send(self, payload, collapse=None, thread=None):
-        devices = [load(p, {}) for p in sorted(glob.glob(os.path.join(DIR, "devices", "*.json")))]
-        devices = [d for d in devices if d.get("token")]
-        if not devices:
-            log("no phones registered yet (open Herdr on the phone while connected)")
+    def devices(self):
+        found = [(p, load(p, None)) for p in sorted(glob.glob(os.path.join(DIR, "devices", "*.json")))]
+        return [(p, d) for p, d in found if isinstance(d, dict) and d.get("token")]
+
+    def post(self, env, token, payload, collapse):
+        """One request to Apple. Code 0: no answer."""
+        lines = [("url", f"{HOSTS[env]}/3/device/{token}"),
+                 ("header", f"authorization: bearer {self.token()}"),
+                 ("header", f"apns-topic: {self.cfg['bundle_id']}"),
+                 ("header", "apns-push-type: alert"),
+                 ("header", "apns-priority: 10")]
+        if collapse:
+            lines.append(("header", f"apns-collapse-id: {collapse}"))
+        lines.append(("data-binary", json.dumps(payload, ensure_ascii=False)))
+        # Everything goes in on stdin: other users can read a command line in the process list.
+        conf = "".join(f"{k} = {curl_quote(v)}\n" for k, v in lines)
+        r = subprocess.run(["curl", "-sS", "--http2", "-o", "-", "-w", "\n%{http_code}", "--max-time", "15", "--config", "-"],
+                           input=conf.encode("utf-8", "replace"), capture_output=True, timeout=30)
+        body, _, code = r.stdout.decode(errors="replace").rpartition("\n")
+        if not code.isdigit() or int(code) == 0 or (r.returncode != 0 and code != "200"):
+            return Reply(0, r.stderr.decode(errors="replace").strip()[:200] or f"curl exit {r.returncode}", None)
+        try:
+            answer = json.loads(body)
+            return Reply(int(code), str(answer.get("reason") or ""), answer.get("timestamp"))
+        except Exception:
+            return Reply(int(code), body.strip()[:200], None)
+
+    def deliver(self, path, device, payload, collapse=None):
+        """Pushes to one phone: "ok", "retry" (may work later) or "failed" (won't)."""
+        name = device.get("name") or os.path.basename(path)
+        env = "production" if device.get("env") == "production" else "sandbox"
+        try:
+            r = self.post(env, device["token"], payload, collapse)
+            if (r.code, r.reason) == (400, "BadDeviceToken"):
+                # Also what Apple's other service says about a perfectly good token, so ask that
+                # one too. Only a token both refuse is dead.
+                other = "sandbox" if env == "production" else "production"
+                r2 = self.post(other, device["token"], payload, collapse)
+                if r2.code == 200:
+                    log(f"{name} is registered with {other}, not {env}: corrected")
+                    self.update(path, device, env=other, problem=None)
+                    return "ok"
+                if (r2.code, r2.reason) != (400, "BadDeviceToken") and r2.code != 410:
+                    log(f"push to {name} failed: {env} says BadDeviceToken, {other} says {r2.code} {r2.reason}; keeping it")
+                    self.update(path, device, problem=r.reason)
+                    return "retry" if self.passing(r2) else "failed"
+                r = r2._replace(code=410)
+        except Exception as e:
+            r = Reply(0, f"{type(e).__name__}: {e}", None)
+        if r.code == 200:
+            if device.get("problem"):
+                self.update(path, device, problem=None)
+            return "ok"
+        log(f"push to {name} failed: {r.code} {r.reason}")
+        if r.code == 403:
+            self.jwt = None  # sign a new one next time
+        if r.code == 410:
+            self.retire(path, device, r, name)
+        return "retry" if self.passing(r) else "failed"
+
+    @staticmethod
+    def passing(r):
+        return r.code in (0, 429) or r.code >= 500 or r.reason == "ExpiredProviderToken"
+
+    def same(self, path, device):
+        """The app may have written a new registration since we read this one."""
+        now = load(path, None)
+        return isinstance(now, dict) and all(now.get(k) == device.get(k) for k in ("token", "env", "updated"))
+
+    def update(self, path, device, **fields):
+        new = {k: v for k, v in dict(device, **fields).items() if v is not None}
+        try:
+            if new != device and self.same(path, device):
+                save(path, new)
+        except OSError as e:
+            log("can't update", path, e)
+
+    def retire(self, path, device, r, name):
+        """Forgets a token Apple says is gone, unless the phone registered it again after that."""
+        updated = device.get("updated")
+        if isinstance(r.at, (int, float)) and isinstance(updated, (int, float)) and updated * 1000 > r.at:
+            self.update(path, device, problem=r.reason or "Unregistered")
             return
-        for d in devices:
-            host = "api.sandbox.push.apple.com" if d.get("env") != "production" else "api.push.apple.com"
-            cmd = ["curl", "-sS", "--http2", "-o", "-", "-w", "\n%{http_code}", "--max-time", "15",
-                   "-H", f"authorization: bearer {self.token()}",
-                   "-H", f"apns-topic: {self.cfg['bundle_id']}",
-                   "-H", "apns-push-type: alert",
-                   "-H", f"apns-priority: 10",
-                   "--data-binary", "@-", f"https://{host}/3/device/{d['token']}"]
-            if collapse:
-                cmd[1:1] = ["-H", f"apns-collapse-id: {collapse[:64]}"]
-            r = subprocess.run(cmd, input=json.dumps(payload).encode(), capture_output=True)
-            out = r.stdout.decode(errors="replace").strip().rsplit("\n", 1)
-            code = out[-1] if out else "?"
-            if code != "200":
-                log(f"push to {d.get('name') or d['token'][:8]} failed: {code} {out[0] if len(out) > 1 else r.stderr.decode()[:200]}")
+        try:
+            if self.same(path, device):
+                os.unlink(path)
+                log(f"forgot {name}: its push token is no longer valid")
+        except OSError as e:
+            log("can't delete", path, e)
 
 
 # ---------------------------------------------------------------- herdr
+
+def hc(*args, timeout=8):
+    """(exit code, stdout) of an hc command; None instead of a code if it couldn't run."""
+    try:
+        r = subprocess.run([HC, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+        return r.returncode, r.stdout.decode(errors="replace")
+    except Exception:
+        return None, ""
+
+
+def hc_json(*args, timeout=8):
+    code, out = hc(*args, "--json", timeout=timeout)
+    try:
+        value = json.loads(out) if code == 0 else None
+    except ValueError:
+        value = None
+    return value if isinstance(value, dict) else None
+
 
 def label(rec):
     """("Tab name", "space") from herdr's `where` label, else the title."""
@@ -111,133 +239,638 @@ def label(rec):
     return (rec.get("title") or rec.get("address") or "Agent"), None
 
 
-def dialog(address):
-    """The question and options an agent's screen shows while it waits."""
-    try:
-        screen = subprocess.run([HC, "read", address, "--lines", "0"], capture_output=True, timeout=8).stdout.decode(errors="replace")
-    except Exception:
+def read_screen(address):
+    r = hc_json("read", address, "--lines", "0")
+    return r["text"] if r and isinstance(r.get("text"), str) else ""
+
+
+def push_id(core, address):
+    """Names an agent across machines, for apns-collapse-id (64 bytes at most) and thread-id."""
+    full = f"{core}:{address}" if core else address
+    if len(full.encode("utf-8", "replace")) <= 64 and re.fullmatch(r"[!-~]+", full):
+        return full
+    return f"{(core or '')[:23]}:{hashlib.sha256(full.encode('utf-8', 'replace')).hexdigest()[:40]}"
+
+
+# ---------------------------------------------------------------- dialogs
+# A port of HerdrKit's AgentDialog.swift, tested on the same screens. Keep them in step.
+
+Option = collections.namedtuple("Option", "number column marked text")
+Dialog = collections.namedtuple("Dialog", "question detail options highlighted")  # options: [(label, detail)]
+
+# Unicode's Default_Ignorable_Code_Point, less the emoji variation selectors.
+IGNORABLE = [(0xAD, 0xAD), (0x34F, 0x34F), (0x61C, 0x61C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+             (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0D), (0xFEFF, 0xFEFF),
+             (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF)]
+
+
+def is_hidden(c):
+    u = ord(c)
+    if u < 0x80:
+        return (u < 0x20 and c != "\n") or u == 0x7F
+    if u in (0xFE0E, 0xFE0F):
+        return False
+    return u == 0x2800 or any(a <= u <= b for a, b in IGNORABLE) or unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp")
+
+
+def visible(s):
+    """`s` with invisible and text-reordering characters written out, as `\\u{202E}`."""
+    return "".join("\\u{%X}" % ord(c) if is_hidden(c) else c for c in s)
+
+
+class Line:
+    def __init__(self, raw):
+        raw = visible(raw).replace("\xa0", " ")
+        bare = raw.lstrip(" ")
+        if bare.startswith("│"):  # the gutter beside a wrapped command or question
+            raw = raw[:len(raw) - len(bare)] + " " + bare[1:]
+        self.indent = len(raw) - len(raw.lstrip(" "))
+        self.text = raw.strip()
+        m = re.fullmatch(r"([❯›]\s*)?([0-9]{1,2})[.)]\s+(\S.*)", self.text)
+        self.option = m and Option(int(m[2]), self.indent + len(m[1] or ""), m[1] is not None, m[3])
+        self.blank = not self.text
+        # Rules start in the first column; anything a command or plan prints is indented.
+        rule = self.indent == 0 and len(self.text) >= 20
+        self.solid = rule and set(self.text) == {"─"}
+        self.dashed = rule and set(self.text) == {"╌"}
+        self.rule = self.solid or self.dashed
+
+    def wrapped(self, into, width):
+        """Whether `into` is this line carried on: its first word didn't fit."""
+        return self.indent + len(self.text) + 1 + len(into.text.split(" ")[0]) > width - 2
+
+
+def last(lines, test):
+    return next((i for i in range(len(lines) - 1, -1, -1) if test(lines[i])), None)
+
+
+def first_at(lines, start, end, test):
+    return next((i for i in range(start, end) if test(lines[i])), None)
+
+
+def parse_dialog(screen):
+    """The numbered dialog at the bottom of `screen`, or None if anything about it is
+    uncertain: the rules, and why, are in AgentDialog.swift."""
+    lines = [Line(l) for l in screen.split("\n")]
+    marked = last(lines, lambda l: l.option and l.option.marked)
+    if marked is None:
         return None
-    lines = [l.strip().strip("│┃|").strip() for l in screen.splitlines()]
-    opts, first = [], -1
-    for i in range(len(lines) - 1, -1, -1):
-        m = re.match(r"^(?:[❯›>]\s*)?(\d)[.)]\s+(.+)$", lines[i])
-        if m:
-            opts.insert(0, m.group(2)); first = i
-        elif opts and lines[i]:
-            break
-    if not opts:
+    column = lines[marked].option.column
+
+    def option(i):
+        o = lines[i].option
+        return o if o and o.column == column else None
+
+    # Up from the marked option to option 1, over descriptions only.
+    first = marked
+    while option(first).number > 1:
+        i = first - 1
+        while i >= 0 and not option(i):
+            if lines[i].rule or not (lines[i].blank or lines[i].indent > column):
+                return None
+            i -= 1
+        if i < 0 or option(i).number != option(first).number - 1:
+            return None
+        first = i
+    top = dialog_top(lines, first) if option(first).number == 1 else None
+    if top is None:
         return None
-    q = []
-    i = first - 1
-    while i >= 0 and len(q) < 3:
-        l = lines[i]
-        if not l or set(l) <= set("─━═-╭╮╰╯"):
-            if q:
-                break
+    width = len(lines[top].text)
+
+    # Down from option 1 to the end of the screen.
+    options, highlighted, footer = [], None, []
+    for i in range(first, len(lines)):
+        l, o = lines[i], option(i)
+        if l.blank:
+            continue
+        if l.rule:
+            return None
+        if o and not footer:
+            if o.number != len(options) + 1 or o.number > 9 or re.match(r"\[[ xX✔✓]?\]", o.text):
+                return None
+            if o.marked:
+                if highlighted is not None:
+                    return None
+                highlighted = len(options)
+            options.append([o.text, ""])
+        elif l.indent > column and not footer and not lines[i - 1].blank:
+            if options[-1][1]:
+                options[-1][1] += " " + l.text
+            elif lines[i - 1].wrapped(l, width):
+                options[-1][0] += " " + l.text
+            else:
+                options[-1][1] = l.text
         else:
-            q.insert(0, l)
-        i -= 1
-    return " ".join(q), opts
+            # One paragraph of key hints; anything past it means the dialog isn't what's on top.
+            if footer and lines[i - 1].blank:
+                return None
+            footer.append(l)
+    if (len(options) < 2 or highlighted is None or not is_footer(footer)
+            or any("toggle" in l.text.lower() for l in footer)
+            or any(is_doubtful(s) for o in options for s in o)):
+        return None
+
+    # The question is the paragraph next to the options; the rest is the detail.
+    above = lines[top + 1:first]
+    while above and above[-1].blank:
+        above.pop()
+    start = last(above, lambda l: l.blank or l.rule)
+    start = 0 if start is None else start + 1
+    question = " ".join(l.text for l in above[start:])
+    detail = dialog_detail(above[:start])
+    if not question or not detail or is_shortened(detail):
+        return None
+    return Dialog(question, detail, [tuple(o) for o in options], highlighted)
+
+
+def read_dialog(screen):
+    """The dialog, or failing that its text without options."""
+    return parse_dialog(screen) or text_only(screen)
+
+
+def text_only(screen):
+    lines = [Line(l) for l in screen.split("\n")]
+    while lines and lines[-1].blank:
+        lines.pop()
+    gap = last(lines, lambda l: l.blank)
+    if gap is None or not is_footer(lines[gap + 1:]):
+        return None
+    marked = last(lines[:gap], lambda l: l.text.startswith(("❯", "›")))
+    top = dialog_top(lines, marked) if marked is not None else None
+    if top is None or top + 1 >= gap:
+        return None
+    q = question_lines(lines, top + 1, gap)
+    around = [lines[top + 1:q[0]], lines[q[1]:gap]] if q else [lines[top + 1:gap]]
+    return Dialog(" ".join(l.text for l in lines[q[0]:q[1]]) if q else "",
+                  "\n\n".join(d for d in map(dialog_detail, around) if d), [], 0)
+
+
+def question_lines(lines, start, end):
+    """Where a text-only dialog says its question, in the two places never seen to hold a
+    command: its heading, or the paragraph under an "Ask …" heading."""
+    heading = first_at(lines, start, end, lambda l: not l.blank)
+    if heading is None:
+        return None
+
+    def paragraph_end(i):
+        stop = first_at(lines, i, end, lambda l: l.blank or l.rule)
+        return end if stop is None else stop
+
+    if paragraph_end(heading) == heading + 1 and lines[heading].text.endswith("?"):
+        return heading, heading + 1
+    ask = first_at(lines, start, end, lambda l: re.match(r"Ask( ·|  )", l.text))
+    if ask is None or any(l.rule for l in lines[start:ask]):
+        return None
+    begin = first_at(lines, ask + 1, end, lambda l: not l.blank)
+    if begin is None:
+        return None
+    # The options may follow with no blank line between.
+    stop = first_at(lines, begin, paragraph_end(begin), lambda l: l.text.endswith("?"))
+    return None if stop is None else (begin, stop + 1)
+
+
+def is_doubtful(s):
+    """An option that is cut short, a checkbox, or has a preview drawn beside it."""
+    return s.endswith(("…", "...")) or s.startswith(tuple("☐☑☒◯◉○●")) or any(0x2500 <= ord(c) <= 0x259F for c in s)
+
+
+def is_shortened(s):
+    return re.search(r"…\s*\+?\d|\+\d+ (more )?lines?\b|\bto expand\)|…\s*(\n|\Z)", s) is not None
+
+
+def is_footer(lines):
+    return "esc to cancel" in " ".join(l.text for l in lines).lower()
+
+
+def dialog_top(lines, above):
+    """The `─` line that starts the dialog, or None if it isn't on the screen."""
+    top = last(lines[:above], lambda l: l.solid)
+    if top is None:
+        return None
+    # A plan has a second one between the plan and its options: carry on past the plan.
+    before = last(lines[:top], lambda l: not l.blank)
+    if before is not None and lines[before].dashed:
+        top = last(lines[:before], lambda l: l.solid)
+        if top is None:
+            return None
+    # An unpaired dashed line: part of what is being approved is off the screen.
+    return None if sum(l.dashed for l in lines[top:above]) % 2 else top
+
+
+def dialog_detail(lines):
+    blocks = [[]]
+    for l in lines:
+        if l.rule:
+            blocks.append([])
+        else:
+            blocks[-1].append(l)
+    out = []
+    for block in blocks:
+        indent = min((l.indent for l in block if not l.blank), default=0)
+        out.append("\n".join("" if l.blank else " " * (l.indent - indent) + l.text for l in block).strip("\n"))
+    return "\n\n".join(b for b in out if b)
+
+
+# ---------------------------------------------------------------- what a push says
+
+PLAIN = "Waiting for your answer"
+
+
+def cut(s, n):
+    s = " ".join(s.split())
+    return s if len(s) <= n else s[:n - 1].rstrip() + "…"
+
+
+def dialog_text(d):
+    """The question, what is being approved, and the options. Short: anyone near the
+    phone can read it, and nothing is answered from it."""
+    if not d or not d.question:
+        return PLAIN
+    head, _, rest = d.detail.partition("\n\n")
+    body = [cut(d.question, 200), cut(" · ".join(head.split("\n")), 80)]
+    rows = [l for l in rest.split("\n") if l.strip()]
+    shown = [cut(l, 100) for l in rows[:3]]
+    if len(rows) > 3:
+        shown[-1] = shown[-1].rstrip("…") + " …"
+    body += shown
+    if d.options:
+        body.append("  ·  ".join(f"{i + 1}. {cut(o[0], 40)}" for i, o in enumerate(d.options)))
+    return "\n".join(b for b in body if b)
+
+
+def make_payload(kind, rec, core, cfg):
+    title, space = label(rec)
+    if kind == "blocked":
+        head, level = f"{cut(title, 100)} needs you", "time-sensitive"
+        body = dialog_text(read_dialog(read_screen(rec["address"]))) if cfg.get("detail", True) else PLAIN
+    else:
+        head, level = f"{cut(title, 100)} finished", "active"
+        body = cut(rec.get("title") or "", 200) if cfg.get("detail", True) else ""
+        body = body or "Ready for you"
+    alert = {"title": head, "body": body}
+    if space:
+        alert["subtitle"] = cut(space, 100)
+    info = {"t": rec["address"]}
+    if core.id:
+        info["core"] = core.id
+    if core.name:
+        info["name"] = cut(core.name, 60)
+    payload = {"aps": {"alert": alert, "sound": "default", "thread-id": push_id(core.id, rec["address"]),
+                       "interruption-level": level, "relevance-score": 1.0 if kind == "blocked" else 0.5},
+               "herdr": info}
+    while len(json.dumps(payload, ensure_ascii=False).encode("utf-8", "replace")) > 4000 and len(alert["body"]) > 2:  # Apple takes 4096
+        alert["body"] = alert["body"][:len(alert["body"]) // 2] + "…"
+    return payload
+
+
+# ---------------------------------------------------------------- sending
+
+class Core:
+    """Which machine this is: the core's permanent id, and its name (the hostname by default)."""
+    def __init__(self, id=None, name=None):
+        self.id, self.name = id, name
+
+    def refresh(self):
+        info = (hc_json("server", "status", timeout=5) or {}).get("core")
+        if isinstance(info, dict) and info.get("id"):
+            self.id, self.name = str(info["id"]), str(info.get("name") or "") or None
+
+
+class Job:
+    def __init__(self, kind, rec):
+        self.kind, self.rec, self.address = kind, dict(rec), rec["address"]
+        self.queued = self.due = time.monotonic()
+        self.tries = 0
+        self.phones = None  # paths still to reach; None: everyone
+
+
+class Sender(threading.Thread):
+    """Sends pushes one at a time, the newest per agent. A failed one waits its turn to be
+    tried again without holding up the others."""
+    def __init__(self, apns, cfg, core):
+        super().__init__(daemon=True)
+        self.apns, self.cfg, self.core = apns, cfg, core
+        self.lock = threading.Condition()  # also guards the Watcher
+        self.jobs = {}                     # address -> Job, until it is sent or given up
+        self.word = lambda address: None   # the Watcher's last word for an agent
+        self.settled = lambda address: None
+
+    def put(self, job):
+        with self.lock:
+            self.jobs.pop(job.address, None)
+            if len(self.jobs) >= QUEUE:
+                old = next(iter(self.jobs))
+                log(f"too many pushes waiting: dropped {old}")
+                self.finish(self.jobs[old])
+            self.jobs[job.address] = job
+            self.lock.notify()
+
+    def cancel(self, address, kind=None):
+        with self.lock:
+            if address in self.jobs and kind in (None, self.jobs[address].kind):
+                del self.jobs[address]
+
+    def current(self, job):
+        with self.lock:
+            return self.jobs.get(job.address) is job
+
+    def finish(self, job):
+        with self.lock:
+            if self.current(job):
+                del self.jobs[job.address]
+                self.settled(job.address)
+
+    def run(self):
+        while True:
+            with self.lock:
+                job = min(self.jobs.values(), key=lambda j: j.due, default=None)
+                wait = job.due - time.monotonic() if job else None
+                if job is None or wait > 0:
+                    self.lock.wait(wait)
+                    continue
+            try:
+                again = self.attempt(job)
+            except Exception as e:
+                log(f"push {job.address} error: {type(e).__name__}: {e}")
+                again = True
+            with self.lock:
+                if again and job.tries < len(RETRIES):
+                    job.due = time.monotonic() + RETRIES[job.tries]
+                    job.tries += 1
+                    continue
+                if again:
+                    log(f"gave up on push {job.address}")
+                self.finish(job)
+
+    def attempt(self, job):
+        """Whether to try again later."""
+        devices = [(p, d) for p, d in self.apns.devices() if job.phones is None or p in job.phones]
+        if not devices:
+            if job.phones is None:
+                log("no phones registered yet (open Herdr on the phone while connected)")
+            return False
+        payload = make_payload(job.kind, job.rec, self.core, self.cfg)
+        # After the screen is read, so a dialog that was answered meanwhile isn't sent.
+        if not self.still_true(job):
+            log(f"skip {job.address}: no longer {'waiting' if job.kind == 'blocked' else 'finished'}")
+            return False
+        log(f"push {job.address}: {payload['aps']['alert']['title']}" + (f" (try {job.tries + 1})" if job.tries else ""))
+        left = set()
+        for path, device in devices:
+            if not self.current(job):
+                return False  # answered, or something newer to say
+            if self.apns.deliver(path, device, payload, payload["aps"]["thread-id"]) == "retry":
+                left.add(path)
+        job.phones = left
+        return bool(left)
+
+    def still_true(self, job):
+        if job.kind != "blocked" and not job.tries and time.monotonic() - job.queued < DELAYED:
+            return True
+        rec = hc_json("get", job.address)
+        if rec and "state" in rec:
+            word = (rec.get("status") or {}).get("state") if rec["state"] == "live" else None
+        else:
+            word = self.word(job.address)
+        return word in WAITING if job.kind == "blocked" else word not in BUSY
+
+
+# ---------------------------------------------------------------- watching
+
+Mark = collections.namedtuple("Mark", "word turn")  # `turn` goes up each time the agent stops working
+NEVER = Mark(None, 0)
+
+
+def mark(rec):
+    turn = rec.get("turn")
+    return Mark((rec.get("status") or {}).get("state"), turn if isinstance(turn, int) else 0)
 
 
 class Watcher:
-    def __init__(self, apns, cfg):
-        self.apns, self.cfg = apns, cfg
-        self.recs = {}
+    """Turns herdr's snapshots and events into pushes, once per change.
 
-    def snapshot(self, terminals):
-        self.recs = {t["address"]: t for t in terminals if t.get("address")}
+    `seen` is each agent's state as we last heard it. `told` is the same, but moves on only
+    when the push about a change was sent, given up or not needed; it is what the state file
+    holds. So a change made while `hc events` was down shows as `seen` differing from the
+    new snapshot, and one made (or still unsent) while this service was down shows as `told`
+    differing from it.
 
-    def word(self, rec):
-        return ((rec or {}).get("status") or {}).get("state")
+    Without a state file there is nothing to compare with, and everything already waiting
+    stays quiet: that is a first install, and a burst about agents you know of helps nobody.
+    """
+    def __init__(self, sender, cfg, core):
+        self.sender, self.cfg, self.core, self.lock = sender, cfg, core, sender.lock
+        self.recs, self.seen, self.told = {}, {}, {}
+        self.since = {}  # machine ("" is this one) -> when we first heard of it, ms
+        self.saved = None
+        sender.word = lambda a: self.seen.get(a, NEVER).word
+        sender.settled = self.settle
+        self.restore()
+
+    # State file
+
+    def restore(self):
+        s = load(STATE, None)
+        try:
+            told = {a: Mark(w, int(t)) for a, (w, t) in s["agents"].items()}
+            since = {m: int(t) for m, t in s["since"].items()}
+            core = s.get("core")
+        except Exception:
+            return
+        self.told, self.seen, self.since = told, dict(told), since
+        self.core.id = core
+
+    def store(self):
+        s = {"core": self.core.id, "since": self.since, "agents": self.told}
+        text = json.dumps(s, sort_keys=True)
+        if text == self.saved:
+            return
+        try:
+            save(STATE, s)
+            self.saved = text
+        except OSError as e:
+            log("can't save", STATE, e)
+
+    def settle(self, address):
+        """You know all there is to know about this agent."""
+        with self.lock:
+            if address in self.seen:
+                self.told[address] = self.seen[address]
+            else:
+                self.told.pop(address, None)
+            self.store()
+
+    # Changes
+
+    def snapshot(self, terminals, connected=False):
+        """Everything as it is now: on a new `hc events` (`connected`), or after `missed`."""
+        before = self.core.id
+        if connected:
+            self.core.refresh()
+        with self.lock:
+            if before and self.core.id != before:
+                # Another core (its state was wiped): its t1 is not the old t1.
+                log("this is a new core: starting over")
+                self.recs, self.seen, self.told, self.since = {}, {}, {}, {}
+                self.sender.jobs.clear()
+            self.since.setdefault("", now_ms())
+            recs = {t["address"]: t for t in terminals if isinstance(t, dict) and t.get("address")}
+            for a in [a for a in self.seen if a not in recs]:
+                # Other machines are missing until this core has reached them again.
+                if "/" not in a or len(self.seen) > 2000:
+                    self.forget(a)
+            self.recs = {}
+            for rec in recs.values():
+                self.arrive(rec)
+            self.store()
+
+    def arrive(self, rec):
+        """A whole record: compare it with what we last heard."""
+        address = rec["address"]
+        before = self.seen.get(address)
+        if before is None:
+            # Started while we weren't listening, or on a machine we didn't know. What it
+            # said before we knew the machine is not news.
+            machine = address.rpartition("/")[0]
+            known = self.since.setdefault(machine, now_ms())
+            before = NEVER if (rec.get("status_ms") or 0) > known else mark(rec)
+        self.recs[address] = rec
+        self.change(rec, before, gap=True)
+
+    def forget(self, address):
+        self.recs.pop(address, None)
+        self.seen.pop(address, None)
+        self.sender.cancel(address, "blocked")
+        if address not in self.sender.jobs:
+            self.told.pop(address, None)
 
     def apply(self, ev):
-        addr, typ, data = ev.get("terminal"), ev.get("type"), ev.get("data") or {}
-        if typ in ("created", "restarted") and isinstance(data, dict) and data.get("address"):
-            self.recs[data["address"]] = data
-            return
-        rec = self.recs.get(addr)
-        if typ == "removed":
-            self.recs.pop(addr, None); return
-        if rec is None:
-            return
+        with self.lock:
+            addr, typ, data = ev.get("terminal"), ev.get("type"), ev.get("data")
+            data = data if isinstance(data, dict) else {}
+            if typ in ("created", "restarted") and data.get("address"):
+                self.arrive(data)
+            elif typ == "removed":
+                self.forget(addr)
+            elif addr in self.recs:
+                self.fact(self.recs[addr], typ, data)
+            if typ in ("created", "restarted", "removed", "status", "turn"):
+                self.store()
+
+    def fact(self, rec, typ, data):
         if typ == "status":
-            before = self.word(rec)
-            rec["status"] = data.get("status")
-            self.changed(rec, before, self.word(rec))
+            before = mark(rec)
+            rec["status"], rec["status_ms"] = data.get("status"), now_ms()
+            if before.word == "working" and mark(rec).word != "working":
+                rec["turn"] = before.turn + 1  # as herdr counts; its own `turn` event follows
+            self.change(rec, before)
+        elif typ == "turn":
+            rec["turn"] = data.get("turn", rec.get("turn"))
+            self.change(rec, mark(rec))
         elif typ == "title":
             rec["title"] = data.get("title", rec.get("title"))
         elif typ == "labels":
             rec["labels"] = data.get("labels") or (data.get("record") or {}).get("labels") or rec.get("labels")
-        elif typ in ("finished", "lost"):
-            rec["state"] = "finished" if typ == "finished" else rec.get("state")
+        elif typ == "finished":
+            rec["state"] = "finished"
 
-    def changed(self, rec, before, now):
-        if before == now or rec.get("state") != "live":
+    def change(self, rec, before, gap=False):
+        address = rec["address"]
+        self.seen[address] = mark(rec)
+        kind = self.news(rec, before, self.seen[address], gap)
+        if kind:
+            self.sender.put(Job(kind, rec))
             return
-        if rec.get("parent") and not self.cfg.get("subagents", False):
-            return
+        if self.seen[address].word not in WAITING:
+            self.sender.cancel(address, "blocked")
+        if address not in self.sender.jobs:
+            self.told[address] = self.seen[address]
+
+    def news(self, rec, before, now, gap):
+        """The push this change deserves: "blocked", "done" or None."""
+        if rec.get("state") != "live" or (rec.get("parent") and not self.cfg.get("subagents", False)):
+            return None
         on = set(self.cfg.get("on", ["blocked", "done"]))
-        title, space = label(rec)
-        addr = rec["address"]
-        info = {"t": addr}
-        if now in ("blocked", "error") and before not in ("blocked", "error") and "blocked" in on:
-            d = dialog(addr)
-            body = (d[0] or "Waiting for your answer") if d else "Waiting for your answer"
-            if d and d[1]:
-                body += "\n" + "  ·  ".join(f"{i + 1}. {o}" for i, o in enumerate(d[1][:3]))
-            self.push(f"{title} needs you", space, body, info, addr, level="time-sensitive")
-        elif before in BUSY and now not in BUSY and now is not None and "done" in on:
-            self.push(f"{title} finished", space, rec.get("title") or "Ready for you", info, addr)
+        # Across a gap the same word can hide a turn: it worked, and stopped again.
+        again = gap and now.turn > before.turn
+        if now.word in WAITING and "blocked" in on:
+            return "blocked" if before.word not in WAITING or again else None
+        if now.word is None or now.word in BUSY or "done" not in on:
+            return None
+        if before.word in BUSY or again:
+            old = gap and now_ms() - (rec.get("status_ms") or now_ms()) > STALE * 1000
+            return None if old else "done"
+        return None
 
-    def push(self, title, subtitle, body, info, addr, level="active"):
-        log(f"push {addr}: {title}")
-        alert = {"title": title, "body": body}
-        if subtitle:
-            alert["subtitle"] = subtitle
-        payload = {"aps": {"alert": alert, "sound": "default", "thread-id": addr,
-                           "interruption-level": level, "relevance-score": 1.0 if level != "active" else 0.5},
-                   "herdr": info}
-        self.apns.send(payload, collapse=addr, thread=addr)
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+# ---------------------------------------------------------------- service
+
+def follow(watcher):
+    """One `hc events`, until it ends. The first line is a snapshot; so is `missed`."""
+    p = subprocess.Popen([HC, "events", "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         encoding="utf-8", errors="replace", bufsize=1)
+    connected = True
+    for line in p.stdout:
+        try:
+            o = json.loads(line)
+            body = o.get("params", o)
+            if isinstance(body.get("terminals"), list):
+                watcher.snapshot(body["terminals"], connected)
+                connected = False
+            elif body.get("type"):
+                watcher.apply(body)
+        except Exception as e:
+            log(f"event error: {type(e).__name__}: {e}")
+    return p.wait()
 
 
 def run():
-    cfg = load(os.path.join(DIR, "notify.json"), {})
-    while True:
+    cfg, apns = config(), APNs()
+    while not apns.ready():
+        log("waiting for ~/.config/herdr-ios/apns.json (set up from the app's Settings)")
+        time.sleep(30)
         apns = APNs()
-        if not apns.ready():
-            log("waiting for ~/.config/herdr-ios/apns.json (set up from the app's Settings)")
-            time.sleep(30); continue
-        w = Watcher(apns, cfg)
+    core = Core()
+    sender = Sender(apns, cfg, core)
+    watcher = Watcher(sender, cfg, core)  # lives on when `hc events` ends, to compare
+    sender.start()
+    log(f"herdr-notify {VERSION}")
+    while True:
         log("following hc events")
-        p = subprocess.Popen([HC, "events", "--json"], stdout=subprocess.PIPE, text=True, bufsize=1)
-        first = True
-        for line in p.stdout:
-            try:
-                o = json.loads(line)
-            except Exception:
-                continue
-            if first or o.get("method") == "missed" or ("terminals" in o and "seq" in o and "type" not in o):
-                first = False
-                w.snapshot((o.get("params") or o).get("terminals") or [])
-                continue
-            ev = o.get("params") if "params" in o else o
-            if isinstance(ev, dict) and ev.get("type"):
-                try:
-                    w.apply(ev)
-                except Exception as e:
-                    log("event error:", e)
-        p.wait()
-        log(f"hc events ended ({p.returncode}); restarting in 5s")
-        time.sleep(5)
+        try:
+            ended = follow(watcher)
+        except OSError as e:
+            ended = e
+        log(f"hc events ended ({ended}); restarting in {RESTART}s")
+        time.sleep(RESTART)
+
+
+def test():
+    a = APNs()
+    if not a.ready():
+        sys.exit("not set up: ~/.config/herdr-ios/apns.json missing")
+    devices = a.devices()
+    if not devices:
+        log("no phones registered yet (open Herdr on the phone while connected)")
+    payload = {"aps": {"alert": {"title": "Herdr", "body": "Notifications from this box work."}, "sound": "default"}}
+    results = [a.deliver(p, d, payload) for p, d in devices]
+    if results and "ok" not in results:
+        sys.exit("no phone accepted the test (see above)")
+    print("sent")
 
 
 if __name__ == "__main__":
-    if "--test" in sys.argv:
-        a = APNs()
-        if not a.ready():
-            sys.exit("not set up: ~/.config/herdr-ios/apns.json missing")
-        a.send({"aps": {"alert": {"title": "Herdr", "body": "Notifications from this box work."}, "sound": "default"}})
-        print("sent")
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors="replace")
+    if "--version" in sys.argv:
+        print("herdr-notify", VERSION)
+    elif "--test" in sys.argv:
+        test()
+    elif len(sys.argv) > 1:
+        sys.exit("usage: herdr-notify.py [--test | --version]")
     else:
         run()
