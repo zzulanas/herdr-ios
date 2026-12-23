@@ -29,17 +29,17 @@ import Testing
         pins.forget(a)
         pins.adopt([a, b])      // the next launch
         #expect(pins.pin(of: a) == nil && pins.pin(of: b) == "key-a")
-        #expect(pins.save("key-b", for: a))
+        #expect(pins.save("key-b", for: a, at: a.addresses[0]))
         #expect(pins.pin(of: b) == "key-a")
     }
 
     @Test func aChangedKeyIsNeverTaken() {
         let a = machine("my-box.local", "100.64.0.10")
         pins.adopt([a])
-        #expect(pins.save("key-a", for: a))
-        #expect(!pins.save("key-b", for: a))
-        #expect(pins.save("key-a", for: a))
-        #expect(!pins.save("", for: a))
+        #expect(pins.save("key-a", for: a, at: a.addresses[0]))
+        #expect(!pins.save("key-b", for: a, at: a.addresses[0]))
+        #expect(pins.save("key-a", for: a, at: a.addresses[0]))
+        #expect(!pins.save("", for: a, at: a.addresses[0]))
         #expect(pins.pin(of: a) == "key-a")
     }
 
@@ -55,7 +55,7 @@ import Testing
     @Test func editing() {
         let a = machine("my-box.local")
         pins.adopt([a])
-        _ = pins.save("key-a", for: a)
+        _ = pins.save("key-a", for: a, at: a.addresses[0])
         func edit(_ hosts: String...) -> MachineConfig {
             var m = a; m.host = hosts[0]; m.otherAddresses = hosts.dropFirst().map { MachineAddress(host: $0) }; return m
         }
@@ -68,7 +68,29 @@ import Testing
         pins.edited(known, from: only)
         #expect(pins.pin(of: known) == "key-k", "an address with an old entry is held to it")
         pins.edited(a, from: known)
-        #expect(pins.pin(of: a) == nil)
+        #expect(pins.pin(of: a) == "key-a", "back at the first address, whose old-style entry is still there")
+    }
+
+    /// An older version finds the pins this one makes, for the address that answered.
+    @Test func olderVersionsFindNewPins() {
+        let a = machine("my-box.local", "100.64.0.10"), old = "hostkey.\(a.addresses[1])"
+        pins.adopt([a])
+        #expect(pins.save("key-a", for: a, at: a.addresses[1]))
+        #expect(d.string(forKey: old) == "key-a" && d.string(forKey: "hostkey.my-box.local:22") == nil)
+        #expect(!pins.save("key-b", for: a, at: a.addresses[1]))
+        #expect(d.string(forKey: old) == "key-a")
+        pins.forget(a)
+        #expect(d.string(forKey: old) == nil && pins.pin(of: a) == nil)
+    }
+
+    /// Forgotten while an attempt with the old pin was running: once that has connected, it is pinned again.
+    @Test func forgettingDuringAnAttempt() {
+        let a = machine("my-box.local")
+        pins.adopt([a])
+        _ = pins.save("key-a", for: a, at: a.addresses[0])
+        pins.forget(a)
+        #expect(pins.save("key-a", for: a, at: a.addresses[0]))
+        #expect(pins.pin(of: a) == "key-a")
     }
 
     @Test func removing() {
@@ -92,13 +114,13 @@ import Testing
             let all = [fail(home, .hostKeyChanged), fail(tail, other)]
             #expect(AddressFailure.telling(all).failure == other)
             #expect(AddressFailure.telling(all).failure.retryable)
-            #expect(AddressFailure.strangers(all) == [home])
+            #expect(OtherKeys(all).home == [home] && OtherKeys(all).elsewhere == [] && !OtherKeys(all).machineSeen)
         }
         // No address matches, or one that is the same everywhere shows another key.
         for all in [[fail(home, .hostKeyChanged)], [fail(home, .hostKeyChanged), fail("my-box.local", .hostKeyChanged)],
                     [fail(home, .hostKeyChanged), fail(tail, .hostKeyChanged)], [fail(home, .noAnswer), fail(tail, .hostKeyChanged)]] {
             #expect(AddressFailure.telling(all).failure == .hostKeyChanged)
-            #expect(AddressFailure.strangers(all) == [])
+            #expect(OtherKeys(all) == OtherKeys())
         }
         #expect(AddressFailure.telling([fail(home, .hostKeyChanged), fail(tail, .hostKeyChanged)]).address.host == tail)
     }
@@ -109,6 +131,7 @@ import Testing
             let all = [fail(tail, .hostKeyChanged), fail(home, f, got: true)]
             #expect(AddressFailure.telling(all).failure == f)
             #expect(AddressFailure.telling(all.reversed()).failure == f)
+            #expect(OtherKeys(all).elsewhere == [tail] && OtherKeys(all).home == [] && OtherKeys(all).machineSeen)
         }
     }
 
@@ -121,8 +144,17 @@ import Testing
     }
 
     @Test func wording() {
-        let m = FailureMessage(failure: .noAnswer, name: "my-box", host: tail, port: 22, user: "dev", network: NetworkState(wifi: true), strangers: [home])
+        let m = FailureMessage(failure: .noAnswer, name: "my-box", host: tail, port: 22, user: "dev", network: NetworkState(wifi: true),
+                               otherKeys: OtherKeys([fail(home, .hostKeyChanged), fail(tail, .noAnswer)]))
         #expect(m.text == "Tailscale isn't connected on this phone. Open Tailscale and connect. Another machine answered at 192.168.1.9, or my-box was reinstalled.")
+        // Its own key was seen elsewhere: no reinstall. And a public address isn't just "another machine".
+        func refused(_ other: String) -> String {
+            FailureMessage(failure: .loginRefused, name: "my-box", host: tail, port: 22, user: "dev",
+                           otherKeys: OtherKeys([fail(other, .hostKeyChanged), fail(tail, .loginRefused, got: true)])).text
+        }
+        #expect(refused(home).hasSuffix(" Another machine answered at 192.168.1.9."))
+        #expect(refused("box.example.com").hasSuffix(" The host key at box.example.com isn't my-box's: someone may be intercepting connections there."))
+        #expect(!refused(home).contains("reinstalled") && !refused("box.example.com").contains("reinstalled"))
         let near = FailureMessage.changedKey(name: "my-box", host: home, was: "SHA256:a", now: "SHA256:b")
         #expect(near == "Another machine answered at 192.168.1.9: its host key isn't my-box's (expected SHA256:a, got SHA256:b). If my-box was reinstalled, tap Forget host key.")
         let far = FailureMessage.changedKey(name: "my-box", host: tail, was: "SHA256:a", now: "SHA256:b")

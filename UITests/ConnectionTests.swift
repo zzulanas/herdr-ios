@@ -170,6 +170,20 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(a.silent && b.silent, "it spoke to a box with the wrong key")
     }
 
+    /// The machine shows its own key and then fails otherwise: forgetting it would only do harm.
+    func testNoForgettingWhenTheKeyWasRight() throws {
+        let core = try FakeCore()
+        core.mute = true
+        try core.open()
+        defer { core.shut() }
+        let app = launch(port: core.port, pin: "plain-tcp")
+        XCTAssertTrue(text(app, containing: "didn't reply").waitForExistence(timeout: 40), "no failure")
+        app.buttons["Edit machine"].tap()
+        XCTAssertTrue(app.buttons["Save and connect"].waitForExistence(timeout: 5))
+        app.swipeUp()
+        XCTAssertFalse(app.buttons["form-forget-host-key"].exists)
+    }
+
     /// After a reinstall Edit machine has the way out. The pin comes from an older version's entry,
     /// for a machine of its own: one given as a launch argument couldn't be forgotten.
     func testForgettingAHostKeyInEditMachine() throws {

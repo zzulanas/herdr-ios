@@ -116,6 +116,19 @@ import Testing
         #expect(try JSONDecoder().decode(ConnectionLog.self, from: JSONEncoder().encode(log)) == log)
     }
 
+    /// For Settings: the address that won doesn't hide what another one showed.
+    @Test func anotherKeyBehindAWorkingAddress() {
+        var log = ConnectionLog()
+        let box = UUID(), all = [MachineAddress(host: "192.168.1.9"), .init(host: "box.example.com"), .init(host: "my-box.local")]
+        let id = log.begin(.user, all, network: nil, machine: box)
+        log.ended(1, .failed(.hostKeyChanged), for: id, after: 0.3); log.ended(2, .failed(.hostKeyChanged), for: id, after: 0.3)
+        log.ended(0, .won, for: id, after: 0.4)
+        _ = log.begin(.user, all, network: nil, machine: UUID())
+        #expect(log.otherKeys(of: box) == ["box.example.com"], "another machine at a home address is no news")
+        _ = log.begin(.retry, all, network: nil, machine: box)
+        #expect(log.otherKeys(of: box) == [])
+    }
+
     /// The log an older version left behind.
     @Test func readsAnOlderLog() throws {
         let json = #"{"next":2,"entries":[{"id":1,"date":0,"trigger":"coldLaunch","host":"100.64.0.10","port":22,"steps":[{"step":"key","at":0.5}],"outcome":{"connected":{}},"took":1}]}"#

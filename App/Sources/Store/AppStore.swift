@@ -32,6 +32,8 @@ final class AppStore {
     // MARK: Connection
     var machines: [MachineConfig] = [] { didSet { persistMachines() } }
     var activeMachineID: UUID? { didSet { persistMachines() } }
+    /// There are saved machines, but this version can't read them.
+    private(set) var machinesUnreadable = false
     var phase: ConnectionPhase = .idle {
         didSet {
             guard phase != oldValue else { return }
@@ -118,7 +120,7 @@ final class AppStore {
         var network: NetworkState?
         /// The address it comes from; nil = the first.
         var address: MachineAddress?
-        var strangers: [String] = []
+        var otherKeys = OtherKeys()
     }
     /// An automatic try after a failure: the failure stays on screen meanwhile.
     @ObservationIgnored private var quietDial = false
@@ -202,6 +204,7 @@ final class AppStore {
         #endif
         if activeMachineID != machine.id {
             unlucky = nil
+            hostKeyMismatch = false
             send(.disconnect)
             flushAttentionSave()
             activeMachineID = machine.id
@@ -233,6 +236,7 @@ final class AppStore {
         if let i = machines.firstIndex(where: { $0.id == m.id }) { machines[i] = m } else { machines.append(m) }
         if let password { KeyStore.setPassword(password, for: m.id) }
         if let old { pins.edited(m, from: old) }
+        if let old, !old.sharesAddress(with: m), keyConfirmed == m.id { keyConfirmed = nil }
         pins.adopt([m])
         // It has connected before, also if the address that says so was replaced.
         let reached = "reached." + m.id.uuidString
@@ -341,6 +345,14 @@ final class AppStore {
 
     /// Forget a machine's pinned host key (after a legitimate reinstall).
     func forgetHostKey(_ machine: MachineConfig) { pins.forget(machine) }
+
+    /// The machine whose latest attempt met the pinned key, at any address.
+    private var keyConfirmed: UUID?
+
+    /// Forgetting only helps after a reinstall, and a machine that has just shown its key wasn't.
+    func mayForgetHostKey(_ machine: MachineConfig) -> Bool {
+        hostKeyFingerprint(machine) != nil && keyConfirmed != machine.id && !(phase == .connected && machine.id == activeMachineID)
+    }
 
     /// The pinned host key fingerprint (SHA256:…), nil before the first connect.
     func hostKeyFingerprint(_ machine: MachineConfig) -> String? { pins.pin(of: machine).map(HostKeys.fingerprint) }
@@ -863,7 +875,7 @@ final class AppStore {
         guard let m = currentMachine() else { return "Not connected" }
         let at = f.address ?? m.addresses[0]
         return FailureMessage(failure: f.what, name: machineTitle, host: at.host, port: at.port, user: m.user,
-                              network: f.network ?? network, retrying: link.retrying, detail: f.detail, strangers: f.strangers).text
+                              network: f.network ?? network, retrying: link.retrying, detail: f.detail, otherKeys: f.otherKeys).text
     }
 
     private func target(for m: MachineConfig) -> ConnectionMachine.Target {
@@ -920,11 +932,7 @@ final class AppStore {
         }
         let known = pins.pin(of: m)
         let race = RaceTransport(order, rule: known.map { .pinned($0) } ?? .inOrder) { [weak self] address, check in
-            Self.leg(to: address, user: m.user, auth: auth, check: { key in
-                try check(key)
-                let at = Date()
-                Task { @MainActor in self?.answered(gen: gen, at: at) }
-            }, onOpen: {
+            Self.leg(to: address, user: m.user, auth: auth, check: check, onOpen: {
                 let at = Date()
                 Task { @MainActor in self?.loggedIn(gen: gen, at: at) }
             })
@@ -943,7 +951,11 @@ final class AppStore {
             guard gen == generation else { c.close(); return }
             mark(.hello, gen: gen)
             // Only now: whatever answered the first time runs herdr-core, so it's no stranger's box.
-            if known == nil, let key = race.winner?.key, !pins.save(key, for: m) { throw WrongHostKey(shown: key) }
+            // Also with a pin: it may have been forgotten while this attempt ran.
+            if let w = race.winner {
+                guard pins.save(w.key, for: m, at: w.address) else { throw WrongHostKey(shown: w.key) }
+                keyConfirmed = m.id
+            }
             identify(info.coreID, at: m)
             hello = info
             diagnostics = ""
@@ -989,12 +1001,6 @@ final class AppStore {
         return t
     }
 
-    /// The machine showed its host key.
-    private func answered(gen: Int, at: Date) {
-        mark(.key, gen: gen, at: at)
-        send(.dialAnswered(gen))
-    }
-
     private func loggedIn(gen: Int, at: Date) {
         mark(.login, gen: gen, at: at)
         // SSH is up. Late if the core has already answered: never step back.
@@ -1004,11 +1010,11 @@ final class AppStore {
 
     private func dialFailed(_ error: Error, gen: Int) {
         guard gen == generation else { return }
-        var error = error, at = race?.winner?.address, strangers: [String] = []
+        var error = error, at = race?.winner?.address, otherKeys = OtherKeys()
         if let none = error as? RaceTransport.Failed {
             error = none.reason
             at = none.failure.address
-            strangers = AddressFailure.strangers(none.all)
+            otherKeys = OtherKeys(none.all)
         }
         var what = error is KeyStore.KeyError ? .noKey : ConnectFailure(error)
         let steps = connectionLog.entries.last { $0.id == attempt?.id }?.steps.map(\.step) ?? []
@@ -1020,7 +1026,8 @@ final class AppStore {
         // On screen only: the log keeps to its own words.
         if diagnostics.isEmpty, [.other, .dropped, .droppedAtLogin].contains(what) { diagnostics = detail }
         hostKeyMismatch = what == .hostKeyChanged
-        lastFailure = Failure(what: what, detail: detail, network: network, address: at, strangers: strangers)
+        if !hostKeyMismatch, let m = currentMachine(), let key = race?.winner?.key, key == pins.pin(of: m) { keyConfirmed = m.id } else { keyConfirmed = nil }
+        lastFailure = Failure(what: what, detail: detail, network: network, address: at, otherKeys: otherKeys)
         let ended = attempt
         attempt = nil
         // One address was chosen and then failed: the others weren't given a chance.
@@ -1065,7 +1072,10 @@ final class AppStore {
         let after = date.timeIntervalSince(a.start)
         switch e {
         case .dialling(let i): connectionLog.dialled(i, for: a.id, after: after)
-        case .won(let i): connectionLog.ended(i, .won, for: a.id, after: after)
+        case .won(let i):       // the machine showed its host key
+            connectionLog.ended(i, .won, for: a.id, after: after)
+            mark(.key, gen: gen, at: date)
+            send(.dialAnswered(gen))
         case .failed(let i, let why): connectionLog.ended(i, .failed(why), for: a.id, after: after)
         }
     }
@@ -1356,6 +1366,7 @@ final class AppStore {
     private func loadMachines() {
         let active = defaults.string(forKey: "activeMachine").flatMap(UUID.init(uuidString:))
         machines = machineList.load()       // empty on first launch: onboarding asks for a machine
+        machinesUnreadable = machineList.isUnreadable
         pins.adopt(machines)
         activeMachineID = machines.first { $0.id == active }?.id ?? machines.first?.id
     }

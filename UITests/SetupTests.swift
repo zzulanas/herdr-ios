@@ -216,6 +216,15 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(other.value as? String, "127.0.0.1:13")
     }
 
+    /// Saved machines this version can't read: say so instead of starting over without a word.
+    func testUnreadableMachinesAreMentioned() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-machines", "<" + "not a list".utf8.map { String(format: "%02x", $0) }.joined() + ">"] + themeArgs
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["machines-unreadable"].firstMatch.waitForExistence(timeout: 15))
+        shot(app, "machines-unreadable")
+    }
+
     func testUnknownHostIsPlain() {
         let app = launch(host: "my-box.invalid", port: 22)
         XCTAssertTrue(app.buttons["Edit machine"].waitForExistence(timeout: 30), "no failure screen")

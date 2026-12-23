@@ -56,6 +56,23 @@ private struct Seeded: RandomNumberGenerator {
         #expect(r.winner == 2)
     }
 
+    /// Servers renew the session keys of a running connection, and show their host key again.
+    @Test func aRenewalIsHeldToTheKeyThatWasLetIn() {
+        for rule in [pin, .inOrder] {
+            var r = AddressRace(count: 2, rule: rule)
+            _ = r.start()
+            #expect(r.showed(0, key: "right") == (.logIn, []))
+            #expect(r.showed(0, key: "right") == (.sameAgain, []), "during the login")
+            #expect(r.showed(0, key: "wrong") == (.wrongKey, []))
+            _ = r.loggedIn(0)
+            for _ in 0..<3 { #expect(r.showed(0, key: "right") == (.sameAgain, [])) }
+            #expect(r.showed(0, key: "wrong") == (.wrongKey, []))
+            #expect(r.showed(0, key: "right") == (.sameAgain, []), "the wrong one isn't remembered")
+            #expect(r.showed(1, key: "right") == (.tooLate, []))
+            #expect(r.winner == 0)
+        }
+    }
+
     /// A dead winner is a failed attempt. Whether there's more to try is up to the next one.
     @Test func theWinnerFails() {
         var r = AddressRace(count: 2, rule: pin)
@@ -156,6 +173,7 @@ private final class FakeLeg: ByteTransport, @unchecked Sendable {
     let after: TimeInterval, key: String, end: End, check: RaceTransport.KeyCheck, log: Log
     let lock = NSLock()
     var isClosed = false
+    var onClose: (@Sendable (Error?) -> Void)?
     init(_ after: TimeInterval, key: String, end: End, check: @escaping RaceTransport.KeyCheck, log: Log) {
         self.after = after; self.key = key; self.end = end; self.check = check; self.log = log
         log.add(self)
@@ -181,10 +199,14 @@ private final class FakeLeg: ByteTransport, @unchecked Sendable {
         if end == .refusesLogin { close(); throw ConnectFailure.loginRefused }
         if lock.withLock({ isClosed }) { throw HerdrError.lost }
         if end == .hangsUpAtOnce { close(); onClose(HerdrError.lost); return }
+        lock.withLock { self.onClose = onClose }
         onBytes(Data(key.utf8))
     }
     func write(_ data: Data) async throws {}
-    func close() { lock.withLock { isClosed = true } }
+    func close() {
+        let tell: (@Sendable (Error?) -> Void)? = lock.withLock { isClosed = true; defer { onClose = nil }; return onClose }
+        tell?(nil)
+    }
 }
 
 @Suite struct RaceTransportTests {
@@ -219,6 +241,24 @@ private final class FakeLeg: ByteTransport, @unchecked Sendable {
         #expect(log.passwords == ["right"])
         r.close()
         #expect(await openLegs(after: 0.05) == 0)
+    }
+
+    @Test func aRenewalKeepsTheLinkAndAnotherKeyEndsIt() async throws {
+        final class Seen: @unchecked Sendable {
+            let lock = NSLock(); var won = 0, closed = 0
+            func on(_ e: RaceTransport.Event) { if case .won = e { lock.withLock { won += 1 } } }
+            func close() { lock.withLock { closed += 1 } }
+        }
+        let r = race([(0.0, "right", .works), (0.0, "right", .works)], headStart: 1), seen = Seen()
+        r.onEvent = { seen.on($0) }
+        try await r.start(onBytes: { _ in }, onStderr: { _ in }, onClose: { _ in seen.close() })
+        let up = try #require(log.legs.first)
+        for _ in 0..<5 { try up.check("right") }
+        #expect(seen.won == 1 && seen.closed == 0 && !up.isClosed, "a renewal isn't another win")
+        try await r.write(Data())
+        #expect(throws: WrongHostKey(shown: "wrong")) { try up.check("wrong") }
+        #expect(up.isClosed && seen.closed == 1, "the link must not hang half open")
+        #expect(r.winner?.key == "right")
     }
 
     @Test func aWrongKeyDropsOnlyThatAddress() async {

@@ -142,9 +142,20 @@ public struct MachineList {
         isUnreadable = false
         guard let saved = defaults.object(forKey: Self.key) else { return [] }     // first launch
         if let d = saved as? Data, let list = try? JSONDecoder().decode([MachineConfig].self, from: d) { return list }
-        defaults.set(saved, forKey: Self.unreadableKey)
+        keepCopy(of: saved)
         isUnreadable = true
         return []
+    }
+
+    /// Under the first free name: an earlier copy may be somebody's machines too.
+    private func keepCopy(of saved: Any) {
+        var name = Self.unreadableKey, n = 1
+        while let old = defaults.object(forKey: name) {
+            if (old as? NSObject)?.isEqual(saved) == true { return }
+            n += 1
+            name = "\(Self.unreadableKey).\(n)"
+        }
+        defaults.set(saved, forKey: name)
     }
 
     /// False: nothing was saved, to keep what couldn't be read.

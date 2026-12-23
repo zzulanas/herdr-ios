@@ -23,7 +23,12 @@ public struct AddressRace: Sendable {
         case failed
     }
     /// To an address that showed its host key.
-    public enum Answer: Equatable, Sendable { case logIn, wrongKey, tooLate }
+    public enum Answer: Equatable, Sendable {
+        case logIn, wrongKey, tooLate
+        /// The key it was let in with, again: servers renew the session keys of a running
+        /// connection now and then, and show their host key each time.
+        case sameAgain
+    }
 
     /// RFC 8305's delay between attempts.
     public static let headStart: TimeInterval = 0.25
@@ -32,6 +37,8 @@ public struct AddressRace: Sendable {
     private var legs: [Leg]
     private let rule: Rule
     private var over = false
+    /// The keys that were let in, by address.
+    private var letIn: [Int: String] = [:]
     /// It showed the right key, and is logging in or has.
     public private(set) var winner: Int?
 
@@ -54,9 +61,13 @@ public struct AddressRace: Sendable {
     public mutating func waited() -> [Effect] { rule == .inOrder || winner != nil ? [] : dialRest() }
 
     public mutating func showed(_ i: Int, key: String) -> (Answer, [Effect]) {
-        guard !over, legs[i] == .dialing, winner == nil || winner == i else { return (.tooLate, []) }
+        if winner == i, let known = letIn[i], legs[i] == .dialing || legs[i] == .ready {
+            return (key == known ? .sameAgain : .wrongKey, [])
+        }
+        guard !over, legs[i] == .dialing, winner == nil else { return (.tooLate, []) }
         if case .pinned(let known) = rule, key != known { return (.wrongKey, []) }     // it fails, as any other
         winner = i
+        letIn[i] = key
         return (.logIn, rule == .inOrder ? [] : closeOthers(than: i))
     }
 
@@ -135,7 +146,7 @@ public final class RaceTransport: ByteTransport, @unchecked Sendable {
         public var reason: Error
     }
 
-    /// What happens to the addresses, by number, for the log. Any thread.
+    /// What happens to the addresses, by number. `won` comes once per address, not for each key renewal. Any thread.
     public enum Event: Sendable {
         case dialling(Int), won(Int), failed(Int, ConnectFailure)
     }
@@ -261,16 +272,18 @@ public final class RaceTransport: ByteTransport, @unchecked Sendable {
     }
 
     private func check(_ key: String, _ i: Int) throws {
-        let (answer, effects) = lock.withLock {
+        let (answer, effects, live): (AddressRace.Answer, [AddressRace.Effect], ByteTransport?) = lock.withLock {
             let r = race.showed(i, key: key)
-            keys[i] = key
-            if r.0 == .logIn { accepted.insert(i) }
-            return r
+            if r.0 == .logIn { keys[i] = key; accepted.insert(i) }
+            return (r.0, r.1, up == i ? legs[i] : nil)
         }
         for e in effects { perform(e) }
         switch answer {
         case .logIn: onEvent?(.won(i))
-        case .wrongKey: throw WrongHostKey(shown: key)
+        case .sameAgain: return
+        case .wrongKey:
+            live?.close()       // it was let in with another key: don't leave the link hanging
+            throw WrongHostKey(shown: key)
         case .tooLate: throw Self.disconnected
         }
     }

@@ -51,8 +51,11 @@ struct SettingsView: View {
                             Text("Host key").font(HF.ui(13, .medium)).foregroundStyle(HC.muted)
                             Text(fp).font(HF.mono(11)).foregroundStyle(HC.fg).textSelection(.enabled).lineLimit(2)
                         }
-                        // While connected, the machine is showing this very key.
-                        if store.phase != .connected { Button("Forget host key", role: .destructive) { confirmForget = m } }
+                        ForEach(store.connectionLog.otherKeys(of: m.id), id: \.self) { host in
+                            Text("\(host) showed another host key. No login was sent there, but someone may be intercepting connections to it.")
+                                .font(HF.ui(13)).foregroundStyle(HC.blocked)
+                        }
+                        if store.mayForgetHostKey(m) { Button("Forget host key", role: .destructive) { confirmForget = m } }
                     }
                     NavigationLink("Connection log") { ConnectionLogScreen() }
                 }

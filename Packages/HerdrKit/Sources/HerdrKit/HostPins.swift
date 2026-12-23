@@ -26,11 +26,13 @@ public struct HostPins {
         }
     }
 
-    /// Pins the first key. False if another one is pinned: that takes a `forget`, by a person.
-    public func save(_ line: String, for m: MachineConfig) -> Bool {
-        if let known = pin(of: m) { return known == line }
-        guard !line.isEmpty else { return false }
+    /// herdr-core answered at `address`, which showed this key: pins it if there's no pin. False if
+    /// another one is pinned: that takes a `forget`, by a person.
+    public func save(_ line: String, for m: MachineConfig, at address: MachineAddress) -> Bool {
+        guard !line.isEmpty, pin(of: m) ?? line == line else { return false }
         defaults.set(line, forKey: Self.key(m))
+        // For this release: an older version knows only this one, and would take any key without it.
+        defaults.set(line, forKey: Self.oldKey(address))
         return true
     }
 
@@ -93,8 +95,23 @@ public struct AddressFailure: Equatable, Sendable {
     /// The one that got furthest first.
     private static let progress: [ConnectFailure] = [.tooSlow, .refused, .dropped, .noAnswer, .noRoute, .unknownHost, .other, .badPort]
 
-    /// Home-network addresses where something else answered, when that isn't the reason itself.
-    public static func strangers(_ all: [AddressFailure]) -> [String] {
-        telling(all).failure == .hostKeyChanged ? [] : all.filter { $0.failure == .hostKeyChanged }.map(\.address.host)
+}
+
+/// Where an attempt met other host keys, when that isn't why it failed.
+public struct OtherKeys: Equatable, Sendable {
+    /// Home-network addresses: most likely another machine.
+    public var home: [String] = []
+    /// Addresses that mean the same machine everywhere.
+    public var elsewhere: [String] = []
+    /// The machine showed its own key at another address, so it wasn't reinstalled.
+    public var machineSeen = false
+
+    public init() {}
+    public init(_ all: [AddressFailure]) {
+        guard AddressFailure.telling(all).failure != .hostKeyChanged else { return }
+        for f in all where f.failure == .hostKeyChanged {
+            if AddressKind(f.address.host).homeOnly { home.append(f.address.host) } else { elsewhere.append(f.address.host) }
+        }
+        machineSeen = all.contains(where: \.keyAccepted)
     }
 }

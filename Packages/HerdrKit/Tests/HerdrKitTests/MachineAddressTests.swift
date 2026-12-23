@@ -129,6 +129,18 @@ import Testing
         }
     }
 
+    @Test func everyUnreadableListIsKept() {
+        let d = defaults(), first = Data("first".utf8), second = Data("second".utf8)
+        for data in [first, first, second, second, first] {
+            d.set(data, forKey: "machines")
+            var list = MachineList(d)
+            #expect(load(&list).isEmpty)
+        }
+        #expect(d.data(forKey: "machines.unreadable") == first)
+        #expect(d.data(forKey: "machines.unreadable.2") == second)
+        #expect(d.object(forKey: "machines.unreadable.3") == nil)
+    }
+
     @Test func removingTheLastMachineSavesTheEmptyList() {
         let d = defaults()
         var list = MachineList(d)

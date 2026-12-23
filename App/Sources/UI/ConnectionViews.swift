@@ -19,6 +19,13 @@ struct OnboardingView: View {
                     }
                     .padding(.top, 24)
 
+                    if store.machinesUnreadable {
+                        Label("This version of Herdr can't read your saved machines. A copy stays on this phone. Updating Herdr may bring them back; adding a machine here starts a new list.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(HF.ui(14)).foregroundStyle(HC.blocked)
+                            .accessibilityIdentifier("machines-unreadable")
+                    }
+
                     MachineForm(machine: store.machines.first ?? MachineConfig(), isFirstRun: true)
                 }
                 .padding(.horizontal, 18)
@@ -159,13 +166,13 @@ struct MachineForm: View {
     }
 
     /// The way out after a reinstall, also when Herdr goes on trying because another machine
-    /// answered at a home address. Not while connected: the machine is showing this very key.
+    /// answered at a home address. Not when the machine has just shown this very key.
     @ViewBuilder private var hostKeySection: some View {
         if forgotten {
             Text("Host key forgotten. The next key it presents will be pinned.")
                 .font(HF.ui(13)).foregroundStyle(HC.muted)
                 .padding(.top, 18).padding(.horizontal, 6)
-        } else if store.phase != .connected || machine.id != store.activeMachine?.id, let pinned = store.hostKeyFingerprint(machine) {
+        } else if store.mayForgetHostKey(machine), let pinned = store.hostKeyFingerprint(machine) {
             SectionLabel(title: "Host key")
             VStack(alignment: .leading, spacing: 12) {
                 Text(pinned).font(HF.mono(11.5)).foregroundStyle(HC.fg).textSelection(.enabled)
@@ -204,7 +211,9 @@ struct MachineForm: View {
         if m.label.trimmingCharacters(in: .whitespaces).isEmpty { m.label = m.host }
         m.port = number
         let text = other.trimmingCharacters(in: .whitespaces)
-        let second = MachineAddress(text, defaultPort: number)
+        // Left as it was, it keeps its port when the first address gets another one.
+        let same = original.flatMap { text == otherText(of: $0) ? $0.otherAddresses.first : nil }
+        let second = same ?? MachineAddress(text, defaultPort: number)
         guard text.isEmpty || second != nil else { badOther = true; return }
         m.otherAddresses = (second.map { [$0] } ?? []) + m.otherAddresses.dropFirst()
         store.saveMachine(m, password: m.usePassword && !password.isEmpty ? password : nil)

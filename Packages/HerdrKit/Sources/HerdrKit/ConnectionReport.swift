@@ -92,18 +92,23 @@ public struct FailureMessage: Sendable {
     public var retrying: Bool
     /// The failure's own explanation, for the ones that carry detail (a changed host key, a core version).
     public var detail: String?
-    /// Home-network addresses of this machine where another one answered.
-    public var strangers: [String]
+    public var otherKeys: OtherKeys
 
     public init(failure: ConnectFailure, name: String, host: String, port: Int, user: String,
-                network: NetworkState? = nil, retrying: Bool = false, detail: String? = nil, strangers: [String] = []) {
+                network: NetworkState? = nil, retrying: Bool = false, detail: String? = nil, otherKeys: OtherKeys = OtherKeys()) {
         self.failure = failure; self.name = name; self.host = host; self.port = port; self.user = user
-        self.network = network; self.retrying = retrying; self.detail = detail; self.strangers = strangers
+        self.network = network; self.retrying = retrying; self.detail = detail; self.otherKeys = otherKeys
     }
 
     public var text: String {
-        guard !strangers.isEmpty else { return reason }
-        return reason + " Another machine answered at \(strangers.joined(separator: " and ")), or \(name) was reinstalled."
+        var s = reason
+        if !otherKeys.home.isEmpty {
+            s += " Another machine answered at \(otherKeys.home.joined(separator: " and "))" + (otherKeys.machineSeen ? "." : ", or \(name) was reinstalled.")
+        }
+        if !otherKeys.elsewhere.isEmpty {
+            s += " The host key at \(otherKeys.elsewhere.joined(separator: " and ")) isn't \(name)'s: someone may be intercepting connections there."
+        }
+        return s
     }
 
     /// For `detail`, with the fingerprints.
@@ -261,6 +266,12 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
     /// The first outcome stands.
     public mutating func end(_ outcome: Outcome, for id: Int, after: TimeInterval, retryIn: TimeInterval? = nil) {
         edit(id) { if $0.outcome == nil { $0.outcome = outcome; $0.took = after; $0.retryIn = retryIn } }
+    }
+
+    /// Addresses that mean the same machine everywhere, but showed another host key in its latest attempt.
+    public func otherKeys(of machine: UUID) -> [String] {
+        (entries.last { $0.machine == machine }?.routes ?? [])
+            .filter { $0.end == .failed(.hostKeyChanged) && !AddressKind($0.host).homeOnly }.map(\.host)
     }
 
     /// A removed machine's addresses go with it.
