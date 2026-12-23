@@ -201,9 +201,14 @@ private struct TerminalBottomBar: View {
         let blocked = attention == .blocked
         let waiting = AgentSend.isWaitingOnChoice(rec?.statusWord)
         GlassEffectContainer(spacing: 8) {
-            Group {
+            VStack(spacing: 6) {
+                if composing, waiting {
+                    hint("Answer the question before sending a message.", id: "composer-reason")
+                } else if AgentSend.typedWordsCanApprove(rec) {
+                    hint("Press the option's number. Typing 'no' can approve it.", id: "keyboard-hint")
+                }
                 if composing {
-                    composeBar(isAgent: isAgent)
+                    composeBar(isAgent: isAgent, waiting: waiting)
                 } else if controller.keyboardVisible {
                     KeyBar(controller: controller)
                 } else {
@@ -225,6 +230,13 @@ private struct TerminalBottomBar: View {
         .animation(.smooth(duration: 0.25), value: controller.keyboardVisible)
     }
 
+    private func hint(_ s: String, id: String) -> some View {
+        Text(s).font(HF.ui(12.5)).foregroundStyle(HC.muted)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier(id)
+    }
+
     // Keyboard hidden: big friendly actions. Interrupt sits on the far left,
     // away from Enter, and asks first (it's also in the … menu).
     private func actions(isAgent: Bool, blocked: Bool, waiting: Bool, working: Bool) -> some View {
@@ -242,7 +254,7 @@ private struct TerminalBottomBar: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: waiting ? "keyboard" : "text.bubble")
-                        Text(waiting ? "Type answer" : blocked ? "Reply" : "Send prompt")
+                        Text(waiting ? "Use keyboard" : blocked ? "Reply" : "Send prompt")
                             .lineLimit(1).minimumScaleFactor(0.8)
                         Spacer(minLength: 0)
                     }
@@ -282,7 +294,7 @@ private struct TerminalBottomBar: View {
         Task { do { try await store.interrupt(address) } catch { controller.send([0x03]) } }
     }
 
-    private func composeBar(isAgent: Bool) -> some View {
+    private func composeBar(isAgent: Bool, waiting: Bool) -> some View {
         let draft = Binding { store.draft(for: address) } set: { store.setDraft($0, for: address) }
         return HStack(spacing: 8) {
             glassIcon("xmark", label: "Close") { composing = false; composeFocused = false }
@@ -303,13 +315,17 @@ private struct TerminalBottomBar: View {
             .buttonStyle(.plain)
             .foregroundStyle(HC.accentFg)
             .contentShape(.circle)
-            .glassEffect(.regular.tint(HC.accent).interactive(), in: .circle)
-            .disabled(store.isSendingDraft(for: address) || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .glassEffect(.regular.tint(HC.accent.opacity(waiting ? 0.25 : 1)).interactive(), in: .circle)
+            .opacity(waiting ? 0.4 : 1)
+            .disabled(waiting || store.isSendingDraft(for: address) || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityLabel("Send")
+            .accessibilityIdentifier("terminal-send")   // the keyboard has a "Send" too
         }
     }
 
     private func submit() {
+        // The return key gets here too.
+        guard !AgentSend.isWaitingOnChoice(store.terminals[address]?.statusWord) else { return }
         store.submitDraft(address, streamLive: controller.phase == .live) { controller.send($0) }
     }
 

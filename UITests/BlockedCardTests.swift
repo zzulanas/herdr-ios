@@ -7,15 +7,21 @@ final class BlockedCardTests: XCTestCase {
     private var app: XCUIApplication!
     override func setUp() { continueAfterFailure = false }
     /// The app remembers Chat or Terminal; leave Chat for the other suites, also when a test fails halfway.
+    /// With a launch argument for it nothing was switched, and a tap can wait minutes for a blinking cursor.
+    private var remembers = false
     override func tearDown() {
+        guard remembers else { return }
         let chat = app.buttons["Chat"].firstMatch
         if chat.exists { chat.tap() }
     }
 
-    private func launch(dialog: String? = nil, draft: String? = nil, appearance: String = "dark", mode: String? = "chat") {
+    private func launch(dialog: String? = nil, draft: String? = nil, appearance: String = "dark", mode: String? = "chat",
+                        open: String = "t15", env: [String: String] = [:]) {
+        remembers = mode == nil
         app = XCUIApplication()
         app.launchEnvironment["HERDR_DEMO"] = "1"
-        app.launchEnvironment["HERDR_DEBUG_OPEN"] = "t15"
+        app.launchEnvironment["HERDR_DEBUG_OPEN"] = open
+        app.launchEnvironment.merge(env) { $1 }
         if let dialog { app.launchEnvironment["HERDR_DEBUG_DIALOG"] = dialog }
         if let draft { app.launchEnvironment["HERDR_DEBUG_DRAFT"] = draft }
         app.launchArguments += ["-appearance", appearance]
@@ -78,7 +84,7 @@ final class BlockedCardTests: XCTestCase {
         shot("blocked-question-dark")
     }
 
-    private var typeAnswer: XCUIElement { app.buttons["Type answer"] }
+    private var useKeyboard: XCUIElement { app.buttons["Use keyboard"] }
 
     /// Chat → Terminal → Chat with text in the box: it's all still there.
     func testOpenTerminalFromTheCardKeepsTheDraft() {
@@ -87,40 +93,41 @@ final class BlockedCardTests: XCTestCase {
         launch(dialog: "question", draft: draft, mode: nil)
         let chat = app.buttons["Chat"].firstMatch, open = app.buttons["Open Terminal"]
         XCTAssertTrue(chat.waitForExistence(timeout: 20))
-        if !open.waitForExistence(timeout: 3) { chat.tap() }
+        if !open.waitForExistence(timeout: 3) { tapSteady(chat) }
         XCTAssertTrue(open.waitForExistence(timeout: 5))
         XCTAssertEqual(el("composer").value as? String, draft)
-        open.tap()
-        XCTAssertTrue(typeAnswer.waitForExistence(timeout: 5), "Terminal didn't open")
-        chat.tap()   // the choice is remembered; leave Chat for the other tests
+        tapSteady(open)
+        XCTAssertTrue(useKeyboard.waitForExistence(timeout: 5), "Terminal didn't open")
+        tapSteady(chat)   // the choice is remembered; leave Chat for the other tests
         XCTAssertTrue(open.waitForExistence(timeout: 5))
         XCTAssertEqual(el("composer").value as? String, draft)
     }
 
+    private func openMessageBox() { tapSteady(app.buttons["Send prompt"]) }
+
+    /// The picker and the bottom bar slide when the view or keyboard changes; a tap while they move misses.
+    private func tapSteady(_ e: XCUIElement) {
+        XCTAssertTrue(e.waitForExistence(timeout: 20))
+        var last = CGRect.null
+        for _ in 0..<20 where e.frame != last { last = e.frame; usleep(300_000) }
+        e.tap()
+    }
+
     /// Typed text, and one box for both views; also after leaving the agent and coming back.
     func testTypedDraftIsSharedAndSurvivesLeaving() {
-        app = XCUIApplication()
-        app.launchEnvironment["HERDR_DEMO"] = "1"
-        app.launchEnvironment["HERDR_DEBUG_OPEN"] = "t18"
-        app.launch()
-        allowNotifications()
+        launch(mode: nil, open: "t18")
         let chat = app.buttons["Chat"].firstMatch, terminal = app.buttons["Terminal"].firstMatch
         XCTAssertTrue(chat.waitForExistence(timeout: 20))
-        chat.tap()
+        tapSteady(chat)
         let text = "Half a thought"
         el("composer").tap()
         el("composer").typeText(text)
-        terminal.tap()
-        // The bar slides down with the keyboard; a tap while it moves misses.
-        let prompt = app.buttons["Send prompt"]
-        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
-        var last = CGRect.null
-        for _ in 0..<20 where prompt.frame != last { last = prompt.frame; usleep(300_000) }
-        prompt.tap()
+        tapSteady(terminal)
+        openMessageBox()
         let field = el("terminal-composer")
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, text)
-        chat.tap()
+        tapSteady(chat)
         XCTAssertTrue(el("composer").waitForExistence(timeout: 5))
         XCTAssertEqual(el("composer").value as? String, text)
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -224,12 +231,92 @@ final class BlockedCardTests: XCTestCase {
     /// Terminal: a blocked agent gets no message box, which would refuse everything, but the keyboard.
     func testTerminalOffersTheKeyboardWhileBlocked() {
         launch(mode: "terminal")
-        XCTAssertTrue(typeAnswer.waitForExistence(timeout: 20), "no Type answer button")
+        XCTAssertTrue(useKeyboard.waitForExistence(timeout: 20), "no Use keyboard button")
         XCTAssertFalse(app.buttons["Reply"].exists)
+        XCTAssertEqual(el("keyboard-hint").label, "Press the option's number. Typing 'no' can approve it.")
+        XCTAssertLessThan(el("keyboard-hint").frame.height, 22, "more than one line")
         shot("terminal-blocked-dark")
-        typeAnswer.tap()
+        tapSteady(useKeyboard)
         XCTAssertTrue(app.buttons["Hide keyboard"].waitForExistence(timeout: 5), "the keyboard didn't open")
-        XCTAssertFalse(app.buttons["Send"].exists, "a message box opened")
-        shot("terminal-type-answer-dark")
+        XCTAssertFalse(el("terminal-composer").exists, "a message box opened")
+        XCTAssertTrue(el("keyboard-hint").exists, "the hint goes away when it matters")
+        shot("terminal-use-keyboard-dark")
+    }
+
+    private var sentCount: Int { app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'keys: '")).count }
+
+    /// The key's call is slow: a new card for the same dialog must not send a second one.
+    func testLeavingTheCardWhileItsKeyIsOutSendsOneKey() {
+        launch(mode: nil, env: ["HERDR_DEBUG_KEY_DELAY": "25"])
+        let chat = app.buttons["Chat"].firstMatch, terminal = app.buttons["Terminal"].firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 20))
+        tapSteady(chat)
+        XCTAssertTrue(option(1).waitForExistence(timeout: 20), "no options")
+        answer(1)
+        tapSteady(terminal)
+        XCTAssertTrue(useKeyboard.waitForExistence(timeout: 5), "Terminal didn't open")
+        tapSteady(chat)
+        XCTAssertTrue(option(1).waitForExistence(timeout: 5))
+        sleep(3)   // past the new card's own delay
+        XCTAssertFalse(option(1).isEnabled, "the new card offers a second key")
+        option(1).tap()
+        XCTAssertEqual(sentCount, 0, "the call ended too early for this test to mean anything")
+        shot("key-still-out-dark")
+        XCTAssertTrue(sentKeys.waitForExistence(timeout: 40), "the first key was lost")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'keys: '")).element(boundBy: 1).waitForExistence(timeout: 4), "two keys sent")
+        XCTAssertEqual(sentCount, 1)
+    }
+
+    func testAnswerThatDoesNotShowSaysSo() {
+        launch(env: ["HERDR_DEBUG_KEY_IGNORED": "1"])
+        XCTAssertTrue(option(1).waitForExistence(timeout: 20), "no options")
+        answer(1)
+        XCTAssertTrue(el("dialog-note").waitForExistence(timeout: 12))
+        XCTAssertEqual(el("dialog-note").label, "Your answer hasn't shown up yet.")
+        XCTAssertTrue(option(1).isEnabled)
+        XCTAssertEqual(sentCount, 1)
+        shot("answer-not-shown-dark")
+    }
+
+    /// The agent asks something while Terminal's message box is open.
+    func testOpenMessageBoxIsDisabledWhenTheAgentBlocks() {
+        launch(mode: "terminal", open: "t18")
+        openMessageBox()
+        let field = el("terminal-composer"), send = app.buttons["terminal-send"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("ask-first")
+        send.tap()
+        let cleared = expectation(for: NSPredicate(format: "NOT value CONTAINS 'ask-first'"), evaluatedWith: field)
+        wait(for: [cleared], timeout: 5)
+        field.typeText("Half a thought")
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertTrue(el("composer-reason").waitForExistence(timeout: 15), "no reason shown")
+        XCTAssertFalse(send.isEnabled, "Send enabled while blocked")
+        XCTAssertEqual(field.value as? String, "Half a thought")
+        shot("terminal-box-blocked-dark")
+    }
+
+    /// The same address on an edited machine may be another agent, so the text goes.
+    func testEditingTheMachineClearsItsDrafts() {
+        launch(mode: nil, open: "t18")
+        let chat = app.buttons["Chat"].firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 20))
+        tapSteady(chat)
+        func open(_ name: String) {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.tap()
+            XCTAssertTrue(el("composer").waitForExistence(timeout: 5))
+        }
+        el("composer").tap()
+        el("composer").typeText("Half a thought")
+        open("Global time slider")
+        el("composer").tap()
+        el("composer").typeText("edit-machine")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["edit-machine"].waitForExistence(timeout: 5), "not sent")
+        open("nvim")
+        XCTAssertNotEqual(el("composer").value as? String, "Half a thought")
     }
 }

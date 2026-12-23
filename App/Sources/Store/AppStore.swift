@@ -70,11 +70,10 @@ final class AppStore {
         var duration: Double? = nil
     }
     var toasts: [Toast] = []
-    /// Unsent text per terminal, shared by Chat's and Terminal's composers so that it
-    /// survives switching between them. In memory only.
-    private var drafts: [String: String] = [:]
-    private var sendingDrafts: Set<String> = []
-    private func draftKey(_ address: String) -> String { "\(activeMachineID?.uuidString ?? "")/\(address)" }
+    /// Unsent text (shared by Chat's and Terminal's composers) and the last key sent to a
+    /// dialog, per machine and terminal. Kept here so both survive any change of screen.
+    private var pending = PendingInput()
+    private func place(_ address: String) -> PendingInput.Place { .init(machine: activeMachineID, address: address) }
 
     /// A terminal the UI should open (tapped alert); the navigator clears it.
     var pendingOpen: String?
@@ -191,6 +190,8 @@ final class AppStore {
         if let i = machines.firstIndex(where: { $0.id == m.id }) { machines[i] = m } else { machines.append(m) }
         if let password { KeyStore.setPassword(password, for: m.id) }
         if activeMachineID == nil { activeMachineID = m.id }
+        // Possibly another box, also when it isn't the active one: unsent text was for the old one's agents.
+        if let old, (old.host, old.port, old.user) != (m.host, m.port, m.user) { pending.forget(machine: m.id) }
         // Changed where/how we connect: reconnect with the new settings.
         guard m.id == activeMachineID, let old, old != m, wantConnected else { return }
         if (old.host, old.port, old.user) != (m.host, m.port, m.user) {
@@ -214,6 +215,7 @@ final class AppStore {
             loadMachineState()
         }
         machines.removeAll { $0.id == id }
+        pending.forget(machine: id)
         KeyStore.setPassword(nil, for: id)
         HostKeys.forget(host: m.host, port: m.port)
         for k in ["attention.", "view.", "home."] { defaults.removeObject(forKey: k + id.uuidString) }
@@ -438,10 +440,10 @@ final class AppStore {
         _ = try await connectedClient().call("terminal.send", ["terminal": .string(address), "text": .string(text)], timeout: 15)
     }
 
-    func draft(for address: String) -> String { drafts[draftKey(address)] ?? "" }
-    func hasDraft(for address: String) -> Bool { drafts[draftKey(address)] != nil }
-    func setDraft(_ text: String, for address: String) { drafts[draftKey(address)] = text }
-    func isSendingDraft(for address: String) -> Bool { sendingDrafts.contains(draftKey(address)) }
+    func draft(for address: String) -> String { pending.draft(at: place(address)) ?? "" }
+    func hasDraft(for address: String) -> Bool { pending.draft(at: place(address)) != nil }
+    func setDraft(_ text: String, for address: String) { pending.setDraft(text, at: place(address)) }
+    func isSendingDraft(for address: String) -> Bool { pending.isSending(at: place(address)) }
 
     /// Sends a terminal's draft. The one path for both composers: `AgentSend` picks how, and
     /// only a confirmed send clears the text.
@@ -449,11 +451,11 @@ final class AppStore {
     ///   - streamLive: the terminal's own stream is attached (Terminal only).
     ///   - type: types bytes into that stream; used for plain terminals only, never an agent.
     func submitDraft(_ address: String, streamLive: Bool = false, type: ([UInt8]) -> Void = { _ in }) {
-        let key = draftKey(address)
+        let at = place(address)
         let text = draft(for: address).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sendingDrafts.contains(key) else { return }
+        guard !text.isEmpty, !pending.isSending(at: at) else { return }
         func finish(_ outcome: AgentSend.Outcome) {
-            if !outcome.keepsDraft, drafts[key]?.trimmingCharacters(in: .whitespacesAndNewlines) == text { drafts[key] = "" }
+            if !outcome.keepsDraft, pending.draft(at: at)?.trimmingCharacters(in: .whitespacesAndNewlines) == text { pending.setDraft("", at: at) }
             report(outcome, sendingTo: address)
         }
         let program = ProgramCatalog.info(programKey(of: address))?.isAgent ?? false
@@ -465,11 +467,11 @@ final class AppStore {
             if let bytes = AgentSend.typed(text, via: route) { type(bytes) }
             finish(.sent)
         case .agent:
-            sendingDrafts.insert(key)
+            pending.setSending(true, at: at)
             Task {
                 var failure: Error?
                 do { try await send(address, text: text) } catch { failure = error }
-                sendingDrafts.remove(key)
+                pending.setSending(false, at: at)
                 finish(AgentSend.outcome(of: failure))
             }
         }
@@ -477,9 +479,46 @@ final class AppStore {
 
     func keys(_ address: String, _ keys: [String]) async throws {
         #if DEBUG
-        if Self.isDemo { demoKeys(address, keys); return }
+        if Self.isDemo { await demoKeys(address, keys); return }
         #endif
         _ = try await connectedClient().call("terminal.keys", ["terminal": .string(address), "keys": .array(keys.map { .string($0) })])
+    }
+
+    /// The last key sent to this terminal's dialog, for as long as it matters.
+    func keyCall(for address: String) -> PendingInput.KeyCall? { pending.keyCall(at: place(address)) }
+    func dialogShowing(_ dialog: AgentDialog, on address: String) {
+        guard keyCall(for: address) != nil else { return }
+        pending.showing(dialog, at: place(address), now: ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// Sends the key that answers `dialog`, once. The result goes into `pending`, so it reaches
+    /// whichever card is showing then. False: an earlier key is still in the way; nothing is sent.
+    func answer(_ dialog: AgentDialog, with key: String, on address: String) -> Bool {
+        let at = place(address)
+        guard let id = pending.beginKey(key, for: dialog, at: at, now: ProcessInfo.processInfo.systemUptime) else { return false }
+        Task {
+            var failure: Error?
+            do { try await keys(address, [key]) } catch { failure = error }
+            let outcome = AgentSend.outcome(of: failure)
+            pending.endKey(id, outcome, at: at, now: ProcessInfo.processInfo.systemUptime)
+            settleKeyCalls()
+            switch outcome {
+            case .sent: break
+            case .maybeSent:
+                toast("May have been sent", body: "No answer from \(machineTitle). Check the terminal before answering again.", level: "error")
+            default:
+                toast("Not sent", body: failure?.localizedDescription, level: "error")
+            }
+        }
+        return true
+    }
+
+    /// Call when `terminals` has news. Not while it is empty or stale (no connection): that says nothing about the agents.
+    func settleKeyCalls() {
+        guard phase == .connected else { return }
+        var next = pending
+        next.settle(machine: activeMachineID, terminals: terminals)
+        if next != pending { pending = next }
     }
     func interrupt(_ address: String) async throws {
         _ = try await connectedClient().call("terminal.interrupt", ["terminal": .string(address), "timeout": 10], timeout: 20)
@@ -583,6 +622,7 @@ final class AppStore {
             applyDoc(d)
 
             phase = .connected
+            settleKeyCalls()
             connectStep = -1
             hostKeyMismatch = false
             attempt = 0
@@ -720,7 +760,7 @@ final class AppStore {
         var next: [String: TerminalRecord] = [:]
         next.reserveCapacity(records.count)
         for r in records where !r.address.isEmpty { next[r.address] = r }
-        if next != terminals { terminals = next }
+        if next != terminals { terminals = next; settleKeyCalls() }
 
         var tracker = attentionState
         let places = alerts ? paneIndex() : [:]

@@ -34,6 +34,12 @@ public enum AgentSend {
     /// is back at its prompt and takes a message.
     public static func isWaitingOnChoice(_ statusWord: String?) -> Bool { statusWord == "blocked" }
 
+    /// The dialog up may be a permission request, where a typed "no" and Enter runs the command.
+    /// Only a question ("answer: …") takes words; anything unknown counts as a permission.
+    public static func typedWordsCanApprove(_ record: TerminalRecord?) -> Bool {
+        isWaitingOnChoice(record?.statusWord) && record?.statusMessage.hasPrefix("answer:") != true
+    }
+
     /// - Parameters:
     ///   - record: the terminal's record; nil when the app doesn't know it (so it can't be ruled out as an agent).
     ///   - agentProgram: the program is a known agent, even if it hasn't reported a status yet.

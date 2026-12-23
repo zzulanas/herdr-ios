@@ -481,16 +481,21 @@ struct ChatMarkdown: View {
 /// has typed at the desk for about 3 s, however long that takes, then types it
 /// into whatever is showing. So an answer given at the desk between our check and
 /// that moment can leave our key for the next dialog. If our call gives up first,
-/// the key may still be held, and the card stops offering buttons. Only a "send if
-/// the screen still matches" call in the core would close it.
+/// the key may still be held, and no card offers buttons (`PendingInput.KeyCall`).
+/// Only a "send if the screen still matches" call in the core would close it.
 ///
-/// The rules live in HerdrKit's `AnswerCard`; this draws it and runs the calls.
+/// The rules live in HerdrKit's `AnswerCard`; this draws it and runs the reads.
 private struct BlockedCard: View {
     let address: String
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("agentViewMode") private var mode = "chat"
-    @State private var card = AnswerCard()
+    @State private var state = AnswerCard()
+    /// Always with the store's current key call, which outlives this view.
+    private var card: AnswerCard {
+        get { var c = state; c.keyCall = store.keyCall(for: address); return c }
+        nonmutating set { state = newValue }
+    }
 
     private struct WatchKey: Equatable { var address: String; var connected: Bool; var active: Bool }
 
@@ -527,6 +532,8 @@ private struct BlockedCard: View {
                 terminalLink("It stopped with an error. Send it a message, or look in Terminal.")
             } else if card.unanswered {
                 terminalLink("No reply to your answer; it may still arrive. Check in Terminal.")
+            } else if card.otherKeyOut {
+                terminalLink("Your last answer is still on its way.")
             } else if !card.current, asked == nil {
                 Text("Reading the screen…").font(HF.ui(13)).foregroundStyle(HC.muted)
             } else if choices.isEmpty {
@@ -556,6 +563,7 @@ private struct BlockedCard: View {
         case .newQuestion: "This is a new question."
         case .changedNothingSent: "The question changed, so nothing was sent."
         case .uncheckedNothingSent: "Couldn't check the screen, so nothing was sent."
+        case .answerNotShown: "Your answer hasn't shown up yet."
         }
     }
 
@@ -619,7 +627,10 @@ private struct BlockedCard: View {
         while !Task.isCancelled {
             let text = try? await store.read(address, lines: 0)
             if Task.isCancelled { return }
-            if let text { card.read(text) } else { card.readFailed() }
+            if let text {
+                card.read(text)
+                if let d = card.dialog { store.dialogShowing(d, on: address) }
+            } else { card.readFailed() }
             try? await Task.sleep(for: .seconds(1.5))
         }
     }
@@ -632,20 +643,10 @@ private struct BlockedCard: View {
             store.demoBeforeAnswer()
             #endif
             let screen = try? await store.read(address, lines: 0)
-            guard let key = card.checked(tap, screen: screen, record: store.terminals[address]) else {
+            guard let key = card.checked(tap, screen: screen, record: store.terminals[address]),
+                  store.answer(shown, with: key, on: address) else {
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
                 return
-            }
-            var failure: Error?
-            do { try await store.keys(address, [key]) } catch { failure = error }
-            let outcome = AgentSend.outcome(of: failure)
-            card.finished(tap, outcome)
-            switch outcome {
-            case .sent: break
-            case .maybeSent:
-                store.toast("May have been sent", body: "No answer from \(store.machineTitle). Check the terminal before answering again.", level: "error")
-            default:
-                store.toast("Not sent", body: failure?.localizedDescription, level: "error")
             }
         }
     }

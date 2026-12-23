@@ -110,6 +110,19 @@ extension AppStore {
         let now = Date()
         ChatModel.demoPost(address, [.user(text, now)])
         setDemoStatus(address, "working")
+        if text.contains("edit-machine"), let m = activeMachine {   // as if its port was edited, and then edited back
+            var other = m
+            other.port += 1
+            saveMachine(other, password: nil)
+            saveMachine(m, password: nil)
+        }
+        if text.contains("ask-first") {   // comes back with a permission dialog
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(8))
+                self.setDemoStatus(address, "blocked")
+            }
+            return
+        }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(1.5))
             ChatModel.demoPost(address, [.text("Looking into it."),
@@ -141,8 +154,14 @@ extension AppStore {
     }
 
     /// Keys show up in the chat, so a test can see that one was sent (or wasn't).
-    func demoKeys(_ address: String, _ keys: [String]) {
+    /// HERDR_DEBUG_KEY_DELAY: seconds the call takes, as when the core holds a key.
+    /// HERDR_DEBUG_KEY_IGNORED=1: it is confirmed, but the agent stays on its dialog.
+    func demoKeys(_ address: String, _ keys: [String]) async {
+        if let s = ProcessInfo.processInfo.environment["HERDR_DEBUG_KEY_DELAY"].flatMap(Double.init) {
+            try? await Task.sleep(for: .seconds(s))
+        }
         ChatModel.demoPost(address, [.command("keys: \(keys.joined(separator: " "))")])
+        if ProcessInfo.processInfo.environment["HERDR_DEBUG_KEY_IGNORED"] == "1" { return }
         if terminals[address]?.statusWord == "blocked" { setDemoStatus(address, "working") }
     }
 
@@ -154,6 +173,7 @@ extension AppStore {
         st["state"] = .string(word)
         o["status"] = .object(st)
         terminals[address] = TerminalRecord(raw: .object(o))
+        settleKeyCalls()
     }
 }
 

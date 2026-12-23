@@ -99,6 +99,11 @@ import Testing
         #expect(d.detail == "Bash command\n\nrm a\\u{202E}txt.\\u{200B}b")
         #expect(d.options[0].label == "Yes\\u{2066}")
         #expect(AgentDialog.visible("tab\there\u{7}\u{2028}\u{E0041}\u{2800}") == "tab\\u{9}here\\u{7}\\u{2028}\\u{E0041}\\u{2800}")
+        // A joiner is left alone only between two emoji.
+        for emoji in ["👨‍👩‍👧", "👩🏽‍💻", "❤️‍🔥", "🏳️‍🌈"] { #expect(AgentDialog.visible(emoji) == emoji) }
+        #expect(AgentDialog.visible("rm\u{200D} -rf 1\u{200D}2") == "rm\\u{200D} -rf 1\\u{200D}2")
+        #expect(AgentDialog.visible("👩\u{200D}x") == "👩\\u{200D}x" && AgentDialog.visible("x\u{200D}👩") == "x\\u{200D}👩")
+        #expect(AgentDialog.visible("👩\u{200D}\u{200D}👩") == "👩\\u{200D}\\u{200D}👩" && AgentDialog.visible("👩\u{200D}") == "👩\\u{200D}")
         for plain in ["naïve café 日本語 ✔️ ❯ … — “x”", "a\nb", ""] { #expect(AgentDialog.visible(plain) == plain) }
     }
 

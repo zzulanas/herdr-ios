@@ -27,6 +27,14 @@ import Testing
         }
     }
 
+    /// Only a question takes words. Unknown counts as a permission.
+    @Test(arguments: [("approve Bash: npm test", true), ("approve plan", true), ("", true), ("answer: Which theme? (Light · Dark)", false)])
+    func whenTypedWordsCanApprove(_ msg: String, _ expected: Bool) {
+        func rec(_ word: String) -> TerminalRecord { TerminalRecord(raw: ["state": "live", "status": ["state": .string(word), "msg": .string(msg)]]) }
+        #expect(AgentSend.typedWordsCanApprove(rec("blocked")) == expected)
+        #expect(!AgentSend.typedWordsCanApprove(rec("working")) && !AgentSend.typedWordsCanApprove(nil))
+    }
+
     /// Seen live: "no" plus Enter on a Bash permission dialog ran the command.
     @Test(arguments: ["n", "no", "1", "", "no, use the staging database"])
     func nothingIsTypedAtAnAgentHoweverShort(_ text: String) {

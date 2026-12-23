@@ -204,10 +204,22 @@ extension AgentDialog {
     }
 
     /// `s` with characters that are invisible, or that reorder the text around them, written
-    /// out as `\u{202E}`, so a command reads as it will run. Emoji presentation is left alone.
+    /// out as `\u{202E}`, so a command reads as it will run. Emoji presentation is left alone,
+    /// and so is a joiner between two emoji (one family, not three people).
     public static func visible(_ s: String) -> String {
         guard s.unicodeScalars.contains(where: isHidden) else { return s }
-        return s.unicodeScalars.map { isHidden($0) ? "\\u{" + String($0.value, radix: 16, uppercase: true) + "}" : String($0) }.joined()
+        let u = Array(s.unicodeScalars)
+        return u.indices.map { i in
+            isHidden(u[i]) && !joinsEmoji(u, at: i) ? "\\u{" + String(u[i].value, radix: 16, uppercase: true) + "}" : String(u[i])
+        }.joined()
+    }
+
+    private static func joinsEmoji(_ u: [Unicode.Scalar], at i: Int) -> Bool {
+        guard u[i].value == 0x200D, i + 1 < u.count, u[i + 1].properties.isEmoji, !u[i + 1].isASCII else { return false }
+        // The emoji before it may carry a skin tone (an emoji itself) or a presentation mark.
+        var before = i - 1
+        if before > 0, u[before].value == 0xFE0F { before -= 1 }
+        return before >= 0 && u[before].properties.isEmoji && !u[before].isASCII
     }
 
     private static func isHidden(_ u: Unicode.Scalar) -> Bool {
