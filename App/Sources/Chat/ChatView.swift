@@ -69,7 +69,10 @@ struct ChatView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
+        // Without the keyboard, or the card would change its layout with it.
+        .background {
+            Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }.ignoresSafeArea(.keyboard)
+        }
         .onAppear { model.start(store: store) }
         .onDisappear { model.stop() }
         .onChange(of: rec?.statusWord) { _, _ in model.nudge() }
@@ -545,7 +548,7 @@ private struct BlockedCard: View {
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("agentViewMode") private var mode = "chat"
-    @State private var state = AnswerCard()
+    @State private var state = AnswerCard(waitsToBeShown: true)
     /// Always with the store's current key call, which outlives this view.
     private var card: AnswerCard {
         get { var c = state; c.keyCall = store.keyCall(for: address); return c }
@@ -556,7 +559,12 @@ private struct BlockedCard: View {
 
     var body: some View {
         let waiting = AgentSend.isWaitingOnChoice(store.terminals[address]?.statusWord)
-        CappedScroll(maxHeight: tight ? max(150, room * 0.62) : nil, name: "card") { parts }
+        let showing = card.showing
+        CappedScroll(maxHeight: tight ? max(150, room * 0.62) : nil, name: "card") {
+            parts.onAppear { card.questionShown(showing) }
+        }
+        // A new question starts at its top, never scrolled down to its options.
+        .id(showing)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassEffect(.regular.tint(HC.blocked.opacity(0.12)), in: .rect(cornerRadius: 22))
@@ -735,6 +743,7 @@ private struct CappedScroll<Content: View>: View {
     private func scroll(_ maxHeight: CGFloat) -> some View {
         VStack(spacing: 0) {
             ScrollView(.vertical) { content }
+                .defaultScrollAnchor(.top)
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollIndicatorsFlash(onAppear: true)
                 .onScrollGeometryChange(for: Fit.self) { g in

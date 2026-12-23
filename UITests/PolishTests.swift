@@ -75,6 +75,33 @@ final class PolishTests: XCTestCase {
         XCTAssertGreaterThan(question.frame.minY, app.navigationBars.firstMatch.frame.maxY - 1, "the question is under the bar")
     }
 
+    /// A new question starts at its top, and can't be answered while it's out of sight.
+    private func checkNewQuestionIsSeen(_ dialog: String, tapping: Bool, largest: Bool, line: UInt = #line) {
+        launch(open: "t15", ["HERDR_DEBUG_DIALOG": dialog], largest: largest)
+        if !largest { XCUIDevice.shared.orientation = .landscapeLeft; sleep(1) }
+        defer { XCUIDevice.shared.orientation = .portrait }
+        func el(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+        let question = el("dialog-question"), detail = el("dialog-detail"), first = app.buttons["dialog-option-1"]
+        let sent = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'keys: '")).firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 10), line: line)
+        // Down to the options of the first one, until its question is gone from view.
+        for _ in 0..<6 where question.isHittable || !first.isHittable {
+            [first, detail, question].first { $0.isHittable }?.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(first.isHittable && !question.isHittable, "not scrolled down", line: line)
+        if tapping { first.tap() }
+        let changed = expectation(for: NSPredicate(format: "label CONTAINS 'rm -rf build dist'"), evaluatedWith: detail)
+        wait(for: [changed], timeout: 40)
+        XCTAssertTrue(question.isHittable, "the new question is out of sight", line: line)
+        XCTAssertFalse(first.isHittable && first.isEnabled && !question.isHittable, "it can be answered unseen", line: line)
+        saveShot(app, "new-question-\(largest ? "xxxl" : "land")-\(dialog)", in: self)
+        XCTAssertFalse(sent.exists, "a key was sent", line: line)
+    }
+    func testNewQuestionIsSeenFirstAtTheLargestSize() { checkNewQuestionIsSeen("replaced", tapping: false, largest: true) }
+    func testNewQuestionIsSeenFirstOnItsSide() { checkNewQuestionIsSeen("replaced", tapping: false, largest: false) }
+    func testQuestionChangedUnderATapIsSeenFirstAtTheLargestSize() { checkNewQuestionIsSeen("changes", tapping: true, largest: true) }
+    func testQuestionChangedUnderATapIsSeenFirstOnItsSide() { checkNewQuestionIsSeen("changes", tapping: true, largest: false) }
+
     // MARK: VoiceOver
 
     func testConnectFormFieldsHaveNames() {

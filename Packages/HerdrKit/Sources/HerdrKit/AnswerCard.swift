@@ -8,6 +8,8 @@ import Foundation
 /// - A dialog that has just appeared can't be answered for `settleTime`. Permission
 ///   dialogs look alike and their buttons sit in the same place, so a tap meant for
 ///   the last one would land on this one.
+/// - Nor before its question has been in view: the card can be scrolled down to the last one's
+///   options. `settleTime` starts when the view has drawn it from the top (`questionShown`).
 /// - A tap is checked against a fresh read of the whole dialog (`AgentDialog.check`).
 /// - One tap at a time, and none while a key from any card locks this one (`keyCall`).
 public struct AnswerCard {
@@ -26,6 +28,10 @@ public struct AnswerCard {
 
     /// What is on screen; nil when there's no dialog the app can read.
     public private(set) var dialog: AgentDialog?
+    /// Goes up whenever there is something new to see first. The view starts at its top for each.
+    public private(set) var showing = 0
+    /// The last `showing` that the view drew; nil when no view reports it.
+    private var seen: Int?
     /// The last read worked on this connection, so `dialog` is what's on screen.
     public private(set) var current = false
     private var ownNote: Note?
@@ -44,7 +50,11 @@ public struct AnswerCard {
     private var last: AgentDialog?
     private let clock: () -> TimeInterval
 
-    public init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) { self.clock = clock }
+    /// - Parameter waitsToBeShown: nothing can be answered before `questionShown`.
+    public init(waitsToBeShown: Bool = false, clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.clock = clock
+        seen = waitsToBeShown ? -1 : nil
+    }
 
     // MARK: What to draw
 
@@ -67,7 +77,7 @@ public struct AnswerCard {
     }
 
     public var canAnswer: Bool {
-        current && !choices.isEmpty && !locked && (settlesAt.map { clock() >= $0 } ?? true)
+        current && !choices.isEmpty && !locked && (seen == nil || seen == showing) && (settlesAt.map { clock() >= $0 } ?? true)
     }
 
     /// The option whose answer is on its way, for its spinner.
@@ -90,13 +100,22 @@ public struct AnswerCard {
 
     /// A new connection or a resume: what was on screen before is not an offer any more.
     public mutating func restart() {
+        if dialog != nil { showing += 1 }
         dialog = nil; current = false; ownNote = nil; settlesAt = nil
         tap = nil   // its key must not go out on the new connection
     }
 
     /// The agent isn't waiting any more: whatever comes next is a fresh start.
     public mutating func stoppedWaiting() {
+        if dialog != nil { showing += 1 }
         dialog = nil; ownNote = nil; settlesAt = nil; last = nil; tap = nil
+    }
+
+    /// The view has drawn `n` (`showing` then) from its top, question first.
+    public mutating func questionShown(_ n: Int) {
+        guard n == showing, seen != nil else { return }
+        seen = n
+        if dialog != nil { settlesAt = clock() + Self.settleTime }
     }
 
     public mutating func readFailed() { current = false }
@@ -107,6 +126,7 @@ public struct AnswerCard {
         current = true
         guard d != dialog else { return }
         dialog = d
+        showing += 1
         ownNote = nil
         if let d {
             settlesAt = clock() + Self.settleTime
@@ -141,14 +161,17 @@ public struct AnswerCard {
         tap = nil
         guard let screen else {
             current = false; ownNote = .uncheckedNothingSent
+            showing += 1    // the note is at the top
             return nil
         }
         switch AgentDialog.check(tapped: t.key, shown: t.dialog, request: t.request, screen: screen, record: record) {
         case .send(let key):
             return key
         case .changed(let d):
+            let before = showing
             show(d)
             // Also when it looks the same but is another request.
+            if showing == before { showing += 1 }
             settlesAt = clock() + Self.settleTime
             ownNote = .changedNothingSent
             return nil

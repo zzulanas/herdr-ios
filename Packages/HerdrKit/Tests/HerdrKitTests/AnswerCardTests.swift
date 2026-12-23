@@ -68,6 +68,60 @@ import Testing
         return c
     }
 
+    // MARK: The question is seen first
+
+    private func shownCard(_ s: String) -> AnswerCard {
+        var c = AnswerCard(waitsToBeShown: true) { [clock] in clock.t }
+        c.read(s); c.questionShown(c.showing)
+        clock.t += 1; c.refresh()
+        return c
+    }
+
+    @Test func theSecondStartsWhenTheQuestionIsShown() {
+        var c = AnswerCard(waitsToBeShown: true) { [clock] in clock.t }
+        c.read(a)
+        clock.t += 10; c.refresh()
+        #expect(!c.canAnswer && tap(&c) == nil)
+        c.questionShown(c.showing)
+        #expect(!c.canAnswer)
+        clock.t += 1; c.refresh()
+        #expect(c.canAnswer)
+    }
+
+    @Test func anotherQuestionHasToBeShownToo() {
+        var c = shownCard(a)
+        #expect(c.canAnswer)
+        let old = c.showing
+        c.read(b)
+        c.questionShown(old)        // the view was still drawing the last one
+        clock.t += 10; c.refresh()
+        #expect(c.showing != old && !c.canAnswer && tap(&c) == nil)
+        c.questionShown(c.showing)
+        clock.t += 1; c.refresh()
+        #expect(c.canAnswer)
+    }
+
+    @Test func theSameQuestionStaysSeen() {
+        var c = shownCard(a)
+        let n = c.showing
+        c.read(a)
+        #expect(c.showing == n && c.canAnswer)
+    }
+
+    /// Nothing was sent: the note that says so is at the top.
+    @Test func aTapThatSendsNothingShowsTheTopAgain() {
+        var c = shownCard(a)
+        let n = c.showing
+        #expect(tap(&c).map { c.checked($0, screen: nil, record: record()) } == .some(nil))
+        #expect(c.showing != n)
+        c = shownCard(a)
+        let m = c.showing
+        // It looks the same but asks for something else.
+        #expect(tap(&c).map { c.checked($0, screen: a, record: record("blocked", "another")) } == .some(nil))
+        clock.t += 10; c.refresh()
+        #expect(c.showing != m && !c.canAnswer)
+    }
+
     // MARK: The delay after a dialog appears
 
     @Test func aFreshCardCantBeAnsweredForASecond() {

@@ -260,19 +260,24 @@ extension AppStore {
 
     /// The blocked agent's screen. HERDR_DEBUG_DIALOG picks what it shows: "question" (options
     /// with descriptions), "long" (a 15-line command), "checklist" (several choices, so no buttons), "unreadable" (no dialog the app can parse), "changes" (a different
-    /// request replaces it just before the first tap is answered); default: approve a command.
+    /// request replaces it just before the first tap is answered), "replaced" (the same, by itself
+    /// after 25 s); default: approve a command.
     func demoRead(_ address: String) -> String {
         guard terminals[address]?.statusWord == "blocked" else { return "❯ \n" }
         switch ProcessInfo.processInfo.environment["HERDR_DEBUG_DIALOG"] {
         case "question": return DemoData.questionDialog
         case "long": return DemoData.commandDialog(DemoData.longCommand)
         case "checklist": return DemoData.checklistDialog
+        case "replaced":
+            Self.demoFirstRead = Self.demoFirstRead ?? .now
+            return DemoData.commandDialog(Date.now.timeIntervalSince(Self.demoFirstRead!) > 25 ? DemoData.secondCommand : DemoData.firstCommand)
         case "unreadable": return "Some screen the app can't read\n"
         default: return DemoData.commandDialog(Self.demoChanged ? DemoData.secondCommand : DemoData.firstCommand)
         }
     }
 
     private static var demoChanged = false
+    private static var demoFirstRead: Date?
     /// Called between a tap on the card and the check before sending, as if someone answered at the desk.
     func demoBeforeAnswer() {
         if ProcessInfo.processInfo.environment["HERDR_DEBUG_DIALOG"] == "changes" { Self.demoChanged = true }
