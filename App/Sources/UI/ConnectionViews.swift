@@ -43,7 +43,10 @@ struct MachineForm: View {
     @State private var original: MachineConfig?
     @State private var password = ""
     @State private var portText = ""
+    /// The second address: a host, or host:port when its port isn't the first one's.
+    @State private var other = ""
     @State private var badPort = false
+    @State private var badOther = false
     @State private var copied: String?
 
     var body: some View {
@@ -52,7 +55,9 @@ struct MachineForm: View {
             VStack(spacing: 0) {
                 field("Name", text: $machine.label, prompt: "my-box")
                 divider
-                field("Host", text: $machine.host, prompt: "100.x.y.z or my-box.local", keyboard: .URL)
+                field("Host", text: $machine.host, prompt: "box.example.com or 100.64.0.10", keyboard: .URL)
+                divider
+                field("Other address", text: $other, prompt: "Optional", keyboard: .URL, wide: true)
                 divider
                 field("Port", text: $portText, prompt: "22", keyboard: .numberPad)
                 divider
@@ -76,8 +81,12 @@ struct MachineForm: View {
 
             if !machine.usePassword { keySection }
 
-            if badPort {
-                Label("Port must be a number from 1 to 65535.", systemImage: "exclamationmark.triangle.fill")
+            Text("If the machine has another address, for example one at home and one over Tailscale, Herdr uses whichever answers.")
+                .font(HF.ui(12.5)).foregroundStyle(HC.dim)
+                .padding(.top, 10).padding(.horizontal, 6)
+
+            if badPort || badOther {
+                Label(badPort ? "Port must be a number from 1 to 65535." : "The other address must be a host, or host:port.", systemImage: "exclamationmark.triangle.fill")
                     .font(HF.ui(14)).foregroundStyle(HC.blocked)
                     .padding(.top, 18).padding(.horizontal, 6)
             }
@@ -93,15 +102,18 @@ struct MachineForm: View {
             .disabled(machine.host.trimmingCharacters(in: .whitespaces).isEmpty || machine.user.isEmpty)
             .padding(.top, 22)
         }
-        .onAppear { portText = String(machine.port); original = machine }
+        .onAppear { portText = String(machine.port); other = otherText(of: machine); original = machine }
         .onChange(of: portText) { badPort = false }
+        .onChange(of: other) { badOther = false }
         .onChange(of: hasEdits) { _, e in edited.wrappedValue = e }
     }
 
     private var hasEdits: Bool {
         guard let original else { return false }
-        return machine != original || portText != String(original.port) || !password.isEmpty
+        return machine != original || portText != String(original.port) || other != otherText(of: original) || !password.isEmpty
     }
+
+    private func otherText(of m: MachineConfig) -> String { m.otherAddresses.first?.text(besidePort: m.port) ?? "" }
 
     @ViewBuilder private var keySection: some View {
         let key = store.publicKeyLine()
@@ -161,6 +173,10 @@ struct MachineForm: View {
         m.user = m.user.trimmingCharacters(in: .whitespaces)
         if m.label.trimmingCharacters(in: .whitespaces).isEmpty { m.label = m.host }
         m.port = number
+        let text = other.trimmingCharacters(in: .whitespaces)
+        let second = MachineAddress(text, defaultPort: number)
+        guard text.isEmpty || second != nil else { badOther = true; return }
+        m.otherAddresses = (second.map { [$0] } ?? []) + m.otherAddresses.dropFirst()
         store.saveMachine(m, password: m.usePassword && !password.isEmpty ? password : nil)
         store.connect(to: m)
         dismiss()
@@ -170,9 +186,9 @@ struct MachineForm: View {
         Rectangle().fill(HC.border).frame(height: HM.hairline).padding(.leading, 14)
     }
 
-    private func field(_ label: String, text: Binding<String>, prompt: String, keyboard: UIKeyboardType = .default) -> some View {
+    private func field(_ label: String, text: Binding<String>, prompt: String, keyboard: UIKeyboardType = .default, wide: Bool = false) -> some View {
         HStack {
-            Text(label).font(HF.ui(15.5)).foregroundStyle(HC.muted).frame(width: 84, alignment: .leading)
+            Text(label).font(HF.ui(15.5)).foregroundStyle(HC.muted).frame(width: wide ? 108 : 84, alignment: .leading)
             TextField(prompt, text: text)
                 .font(HF.ui(15.5))
                 .foregroundStyle(HC.fg)
@@ -200,7 +216,7 @@ struct ConnectingView: View {
                 Text("Connecting to \(store.machineTitle)")
                     .font(HF.ui(19, .semibold)).foregroundStyle(HC.fg)
                 if let m = store.activeMachine {
-                    Text(verbatim: "\(m.user)@\(m.host):\(m.port)").font(HF.mono(12.5)).foregroundStyle(HC.dim)
+                    Text(verbatim: m.places).font(HF.mono(12.5)).foregroundStyle(HC.dim).multilineTextAlignment(.center)
                 }
             }
             VStack(alignment: .leading, spacing: 12) {
@@ -269,7 +285,7 @@ struct FailureView: View {
                     Text(msg).font(HF.ui(15)).foregroundStyle(HC.muted).multilineTextAlignment(.center)
                 }
                 if let m = store.activeMachine {
-                    Text(verbatim: "\(m.user)@\(m.host):\(m.port)").font(HF.mono(12.5)).foregroundStyle(HC.dim)
+                    Text(verbatim: m.places).font(HF.mono(12.5)).foregroundStyle(HC.dim).multilineTextAlignment(.center)
                 }
                 RetryStatus()
                 GlassEffectContainer {

@@ -14,13 +14,17 @@ final class ConnectionTests: XCTestCase {
 
     private func shot(_ app: XCUIApplication, _ name: String) { saveShot(app, name, in: self) }
 
-    /// `known`: the machine has connected before. `ssh`: the real transport.
-    private func launch(host: String = "127.0.0.1", port: Int, known: Bool = true, ssh: Bool = false) -> XCUIApplication {
-        let json = #"[{"id":"\#(Self.id)","label":"my-box","host":"\#(host)","port":\#(port),"user":"dev","usePassword":false}]"#
+    /// `known`: the machine has connected before. `ssh`: the real transport. `other`: the port of a
+    /// second address on 127.0.0.1. `pin`: its host key; plain TCP always shows "plain-tcp".
+    private func launch(host: String = "127.0.0.1", port: Int, known: Bool = true, ssh: Bool = false,
+                        other: Int? = nil, pin: String? = nil) -> XCUIApplication {
+        let more = other.map { #","addresses":[{"host":"\#(host)","port":\#(port)},{"host":"127.0.0.1","port":\#($0)}]"# } ?? ""
+        let json = #"[{"id":"\#(Self.id)","label":"my-box","host":"\#(host)","port":\#(port),"user":"dev","usePassword":false\#(more)}]"#
         let app = XCUIApplication()
         app.launchArguments += ["-machines", "<" + json.utf8.map { String(format: "%02x", $0) }.joined() + ">",
                                 "-connectionLog", "<7b7d>",      // start with an empty log
                                 "-agentViewMode", "chat", "-reached." + Self.id, known ? "\(host):\(port)" : "never"] + themeArgs
+        if let pin { app.launchArguments += ["-hostkey.machine." + Self.id, pin] }
         if !ssh { app.launchEnvironment["HERDR_DEBUG_PLAIN_TCP"] = "1" }
         app.launch()
         return app
@@ -122,6 +126,46 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(app.buttons["Copied"].firstMatch.waitForExistence(timeout: 2))
         sleep(1)
         shot(app, "log-in-settings")
+    }
+
+    // MARK: Several addresses
+
+    private func openLog(_ app: XCUIApplication) -> String {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'my-box, '")).firstMatch.tap()
+        let row = app.buttons["Connection log"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "no log in Settings")
+        row.tap()
+        XCTAssertTrue(app.staticTexts["connection-log"].firstMatch.waitForExistence(timeout: 5))
+        return log(app)
+    }
+
+    /// The first address is silent, as a home address is on another network.
+    func testTheAddressThatAnswersIsUsed() throws {
+        let core = try FakeCore()
+        try core.open()
+        defer { core.shut() }
+        let app = launch(host: "192.0.2.10", port: 22, other: core.port, pin: "plain-tcp")
+        XCTAssertTrue(home(app).waitForExistence(timeout: 7), "it waited for the silent address")
+        let text = openLog(app)
+        shot(app, "log-two-addresses")
+        XCTAssertTrue(text.contains("192.0.2.10:22 (public): from") && text.contains("closed"), text)
+        XCTAssertTrue(text.contains("127.0.0.1:\(core.port) (loopback): from") && text.contains("answered first"), text)
+    }
+
+    /// Both show another key: the usual stop, no retry, and only then the way to forget it.
+    func testAChangedKeyStops() throws {
+        let a = try FakeCore(), b = try FakeCore()
+        try a.open(); try b.open()
+        defer { a.shut(); b.shut() }
+        let app = launch(port: a.port, other: b.port, pin: "another-key")
+        XCTAssertTrue(app.buttons["Forget host key"].waitForExistence(timeout: 10), "no way out")
+        XCTAssertTrue(text(app, containing: "host key changed").exists)
+        shot(app, "host-key-changed")
+        sleep(4)
+        XCTAssertFalse(app.staticTexts["retry-status"].exists, "it goes on trying")
+        XCTAssertFalse(home(app).exists)
+        XCTAssertTrue(a.connections > 0 && b.connections > 0, "an address was left out")
+        XCTAssertTrue(a.silent && b.silent, "it spoke to a box with the wrong key")
     }
 
     // MARK: Away and back
@@ -313,6 +357,8 @@ private final class FakeCore: @unchecked Sendable {
     func hangUp() { queue.sync { peers.forEach { $0.c.cancel() } } }
 
     func count(_ method: String) -> Int { queue.sync { calls[method, default: 0] } }
+    /// Nobody has sent a byte.
+    var silent: Bool { queue.sync { received.isEmpty } }
     var connections: Int { queue.sync { peers.count } }
     func heard(_ s: String) -> Bool { until(20) { self.received.range(of: Data(s.utf8)) != nil } }
     func wait(connections n: Int, timeout: TimeInterval) -> Bool { until(timeout) { self.peers.count >= n } }

@@ -89,6 +89,20 @@ import Testing
         #expect(edit { $0.port = 23; $0.otherAddresses = [] }.coreID == nil)
     }
 
+    @Test func typedAddresses() {
+        for (text, host, port): (String, String, Int) in [
+            ("100.64.0.10", "100.64.0.10", 2222), ("box.example.com:22", "box.example.com", 22), ("fd7a:115c:a1e0::1", "fd7a:115c:a1e0::1", 2222),
+            ("[2001:db8::1]:22", "2001:db8::1", 22), ("[2001:db8::1]", "2001:db8::1", 2222),
+        ] {
+            let a = MachineAddress(text, defaultPort: 2222)
+            #expect(a == MachineAddress(host: host, port: port), "\(text)")
+            #expect(a.flatMap { MachineAddress($0.text(besidePort: 2222), defaultPort: 2222) } == a, "\(text)")
+        }
+        for bad in ["", ":22", "box:", "box:ssh", "box:0", "box:70000", "[::1", "[::1]22", "dev@box", "ssh://box", "my box"] {
+            #expect(MachineAddress(bad, defaultPort: 22) == nil, "\(bad)")
+        }
+    }
+
     // MARK: The saved list
 
     /// #expect can't hold a call that changes something.

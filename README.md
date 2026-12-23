@@ -38,7 +38,8 @@ A native iPhone and iPad client for [herdr](https://herdr.dev). See which of you
 The app opens an SSH exec channel to your machine and runs `herdr-core connect`. That's the same framed JSON-RPC stream the desktop app uses for remote machines (`ssh box hc connect`). Nothing else needs to be installed on the machine, and no server or relay is involved.
 
 - **Login:** the app generates an Ed25519 key in the Keychain. Add its public key to the box's `~/.ssh/authorized_keys`; onboarding shows a copyable one-liner. A password or a pasted private key also works.
-- **Host key:** the box's host key is pinned on first connect.
+- **Addresses:** a machine can have a second address, for example one at home and one over Tailscale. Herdr uses whichever answers.
+- **Host key:** the box's host key is pinned on the first connect, once herdr-core has answered. It has to show the same key at every address.
 - **Network:** the box has to be reachable from the phone, for example over Tailscale.
 - **Chat:** reads Claude Code's transcript on the box with a short read-only `python3` script, run through the core's `machine.exec`. It finds the session from the terminal's process tree via `~/.claude/sessions`. It reads only the tail of the transcript, then new bytes, so large transcripts stay cheap.
 - **Opening Chat** never attaches to the terminal, so it doesn't resize anything on your desktop.

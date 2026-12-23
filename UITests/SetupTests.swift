@@ -161,7 +161,7 @@ final class SetupTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["Machines"].waitForExistence(timeout: 10), "Settings isn't open")
             text(app, containing: "dev@").tap()   // the machine's row
             XCTAssertTrue(field(app, "22").waitForExistence(timeout: 5))
-            replace(field(app, "100.x.y.z or my-box.local"), with: "127.0.0.1")
+            replace(field(app, "box.example.com or 100.64.0.10"), with: "127.0.0.1")
             replace(field(app, "22"), with: port)
             app.buttons["Save and connect"].tap()
             sleep(3)
@@ -174,7 +174,7 @@ final class SetupTests: XCTestCase {
 
     func testBadPortIsCaughtInTheForm() {
         let app = launch(host: nil)
-        let host = field(app, "100.x.y.z or my-box.local")
+        let host = field(app, "box.example.com or 100.64.0.10")
         XCTAssertTrue(host.waitForExistence(timeout: 10), "no onboarding")
         host.tap(); host.typeText("127.0.0.1")
         let user = field(app, "username")
@@ -189,6 +189,31 @@ final class SetupTests: XCTestCase {
             XCTAssertFalse(app.buttons["Edit machine"].exists, "it tried to connect")
             app.swipeDown()
         }
+    }
+
+    func testAnOtherAddressIsSavedAndUsed() {
+        let app = launch(host: "127.0.0.1")
+        let edit = app.buttons["Edit machine"], other = field(app, "Optional")
+        XCTAssertTrue(edit.waitForExistence(timeout: 15), "no failure screen")
+        edit.tap()
+        XCTAssertTrue(other.waitForExistence(timeout: 5), "no row for it")
+        replace(other, with: "127.0.0.1:x")
+        app.swipeUp()
+        app.buttons["Save and connect"].tap()
+        XCTAssertTrue(text(app, containing: "must be a host, or host:port").waitForExistence(timeout: 3))
+        app.swipeDown()
+        replace(other, with: "127.0.0.1:13")
+        shot(app, "form-other-address")
+        app.swipeUp()
+        app.buttons["Save and connect"].tap()
+        sleep(3)
+        shot(app, "two-addresses-failed")
+        XCTAssertTrue(edit.isHittable, "the failure screen isn't showing")
+        XCTAssertTrue(text(app, containing: "dev@127.0.0.1:13").exists)
+        XCTAssertTrue(text(app, containing: "127.0.0.1:13 (loopback): from").exists, "it wasn't tried")
+        edit.tap()
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        XCTAssertEqual(other.value as? String, "127.0.0.1:13")
     }
 
     func testUnknownHostIsPlain() {

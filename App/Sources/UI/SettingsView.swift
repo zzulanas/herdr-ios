@@ -21,7 +21,7 @@ struct SettingsView: View {
                             Image(systemName: "server.rack").foregroundStyle(HC.muted).frame(width: 22)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(m.label).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg)
-                                Text(verbatim: "\(m.user)@\(m.host):\(m.port)").font(HF.mono(11.5)).foregroundStyle(HC.dim)
+                                Text(verbatim: m.places).font(HF.mono(11.5)).foregroundStyle(HC.dim)
                             }
                             Spacer()
                             if m.id == store.activeMachine?.id { ConnectionDot(phase: store.phase) }

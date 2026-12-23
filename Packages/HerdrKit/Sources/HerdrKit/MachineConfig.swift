@@ -6,6 +6,30 @@ public struct MachineAddress: Codable, Hashable, Sendable, CustomStringConvertib
     public var port: Int
     public init(host: String, port: Int = 22) { self.host = host; self.port = port }
     public var description: String { "\(host):\(port)" }
+
+    /// As typed: `host`, `host:port`, or an IPv6 address, which takes brackets to have a port.
+    public init?(_ text: String, defaultPort: Int) {
+        var host = text, port = defaultPort
+        if text.hasPrefix("[") {
+            guard let end = text.firstIndex(of: "]") else { return nil }
+            host = String(text[text.index(after: text.startIndex)..<end])
+            let rest = text[text.index(after: end)...]
+            if !rest.isEmpty {
+                guard rest.first == ":", let p = Int(rest.dropFirst()) else { return nil }
+                port = p
+            }
+        } else if let colon = text.firstIndex(of: ":"), text.lastIndex(of: ":") == colon {
+            guard let p = Int(text[text.index(after: colon)...]) else { return nil }
+            host = String(text[..<colon]); port = p
+        }
+        guard !host.isEmpty, (1...65535).contains(port), !host.contains(where: { $0.isWhitespace || "/@[]".contains($0) }) else { return nil }
+        self.init(host: host, port: port)
+    }
+
+    /// What `init(_:defaultPort:)` reads back; the port only if it's another one.
+    public func text(besidePort usual: Int) -> String {
+        port == usual ? host : host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
+    }
 }
 
 /// Where to connect. Persisted in UserDefaults (the key lives in the Keychain).
@@ -47,6 +71,9 @@ public struct MachineConfig: Codable, Hashable, Identifiable, Sendable {
             addresses = all
         }
     }
+
+    /// user@host:port, a line for each address.
+    public var places: String { addresses.map { "\(user)@\($0)" }.joined(separator: "\n") }
 
     /// They have an address in common.
     public func sharesAddress(with other: MachineConfig) -> Bool { addresses.contains(where: other.addresses.contains) }

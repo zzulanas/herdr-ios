@@ -135,6 +135,13 @@ public final class RaceTransport: ByteTransport, @unchecked Sendable {
         public var reason: Error
     }
 
+    /// What happens to the addresses, by number, for the log. Any thread.
+    public enum Event: Sendable {
+        case dialling(Int), won(Int), failed(Int, ConnectFailure)
+    }
+    /// Set before `start`.
+    public var onEvent: (@Sendable (Event) -> Void)?
+
     public let addresses: [MachineAddress]
     private let headStart: TimeInterval
     private let leg: @Sendable (MachineAddress, @escaping KeyCheck) -> ByteTransport
@@ -239,6 +246,7 @@ public final class RaceTransport: ByteTransport, @unchecked Sendable {
             return true
         }
         guard go else { t.close(); return }
+        onEvent?(.dialling(i))
         let (bytes, stderr) = lock.withLock { (onBytes, onStderr) }
         Task.detached { [self] in
             do {
@@ -261,19 +269,21 @@ public final class RaceTransport: ByteTransport, @unchecked Sendable {
         }
         for e in effects { perform(e) }
         switch answer {
-        case .logIn: return
+        case .logIn: onEvent?(.won(i))
         case .wrongKey: throw WrongHostKey(shown: key)
         case .tooLate: throw Self.disconnected
         }
     }
 
     private func failed(_ i: Int, _ error: Error) {
-        lock.withLock {
-            guard race.isDialing(i) else { return }
+        let counts: Bool = lock.withLock {
+            guard race.isDialing(i) else { return false }
             legs[i] = nil
             failures.append((AddressFailure(addresses[i], ConnectFailure(error), wrongKey: (error as? WrongHostKey)?.shown,
                                             keyAccepted: accepted.contains(i)), error))
+            return true
         }
+        if counts { onEvent?(.failed(i, ConnectFailure(error))) }
         step { $0.failed(i) }
     }
 

@@ -896,10 +896,11 @@ final class AppStore {
         let place = m.addresses.count > 1 ? machineTitle : m.host
         // Synchronously, so no frame shows the idle/failure screen before the task runs.
         if !quietDial { phase = .connecting(hello != nil ? "Reconnecting to \(place)" : "Opening SSH to \(place)") }
-        attempt = (connectionLog.begin(trigger, host: m.host, port: m.port, network: network, machine: m.id), Date())
+        let order = dialOrder(m)
+        attempt = (connectionLog.begin(trigger, order, network: network, machine: m.id), Date())
         loggedThisLaunch = true
         saveLog()
-        connectTask = Task { [weak self] in await self?.runConnect(m, gen: gen) }
+        connectTask = Task { [weak self] in await self?.runConnect(m, order, gen: gen) }
     }
 
     private func step(_ s: String, _ index: Int, _ gen: Int) -> Bool {
@@ -909,7 +910,7 @@ final class AppStore {
         return true
     }
 
-    private func runConnect(_ m: MachineConfig, gen: Int) async {
+    private func runConnect(_ m: MachineConfig, _ order: [MachineAddress], gen: Int) async {
         guard gen == generation, !Task.isCancelled else { return }      // outdated before it began
         let auth: CitadelTransport.Auth
         do {
@@ -918,7 +919,7 @@ final class AppStore {
             dialFailed(error, gen: gen); return
         }
         let known = pins.pin(of: m)
-        let race = RaceTransport(dialOrder(m), rule: known.map { .pinned($0) } ?? .inOrder) { [weak self] address, check in
+        let race = RaceTransport(order, rule: known.map { .pinned($0) } ?? .inOrder) { [weak self] address, check in
             Self.leg(to: address, user: m.user, auth: auth, check: { key in
                 try check(key)
                 let at = Date()
@@ -927,6 +928,10 @@ final class AppStore {
                 let at = Date()
                 Task { @MainActor in self?.loggedIn(gen: gen, at: at) }
             })
+        }
+        race.onEvent = { [weak self] e in
+            let at = Date()
+            Task { @MainActor in self?.note(e, gen: gen, at: at) }
         }
         self.race = race
         let c = HerdrClient(transport: race)
@@ -1053,6 +1058,16 @@ final class AppStore {
     private func mark(_ step: ConnectionLog.Step, gen: Int, at date: Date = Date()) {
         guard gen == generation, let a = attempt else { return }
         connectionLog.mark(step, for: a.id, after: date.timeIntervalSince(a.start))
+    }
+
+    private func note(_ e: RaceTransport.Event, gen: Int, at date: Date) {
+        guard gen == generation, let a = attempt else { return }
+        let after = date.timeIntervalSince(a.start)
+        switch e {
+        case .dialling(let i): connectionLog.dialled(i, for: a.id, after: after)
+        case .won(let i): connectionLog.ended(i, .won, for: a.id, after: after)
+        case .failed(let i, let why): connectionLog.ended(i, .failed(why), for: a.id, after: after)
+        }
     }
 
     private func endAttempt(_ outcome: ConnectionLog.Outcome) {

@@ -173,6 +173,8 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
         public var machine: UUID?
         public var host: String
         public var port: Int
+        /// Every address of the attempt, if there are several, in the order they are tried.
+        public var routes: [Route]?
         /// nil: iOS hadn't said yet.
         public var network: Network?
         public var steps: [Mark] = []
@@ -180,6 +182,20 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
         /// Seconds from the start to the outcome.
         public var took: TimeInterval?
         public var retryIn: TimeInterval?
+    }
+    /// One of several addresses in an attempt.
+    public struct Route: Codable, Equatable, Sendable {
+        public enum End: Codable, Equatable, Sendable {
+            /// It showed the machine's key, so the attempt went on there.
+            case won
+            case failed(ConnectFailure)
+        }
+        public var host: String
+        public var port: Int
+        /// Seconds from the attempt's start; nil: not dialled.
+        public var from: TimeInterval?
+        public var end: End?
+        public var at: TimeInterval?
     }
     public struct Network: Codable, Equatable, Sendable {
         public var satisfied, wifi, cellular, expensive, tunnel: Bool
@@ -204,9 +220,16 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
     /// Starts an entry and returns its number.
     public mutating func begin(_ trigger: ConnectionMachine.Trigger, host: String, port: Int, network: NetworkState?,
                                machine: UUID? = nil, at date: Date = Date()) -> Int {
+        begin(trigger, [MachineAddress(host: host, port: port)], network: network, machine: machine, at: date)
+    }
+
+    /// `addresses` in the order they'll be tried; not empty.
+    public mutating func begin(_ trigger: ConnectionMachine.Trigger, _ addresses: [MachineAddress], network: NetworkState?,
+                               machine: UUID? = nil, at date: Date = Date()) -> Int {
         // "user@host" typed as the host: the user name stays out.
-        let host = host.split(separator: "@").last.map(String.init) ?? host
-        entries.append(Entry(id: next, date: date, trigger: trigger, machine: machine, host: host, port: port, network: network.map(Network.init)))
+        let routes = addresses.map { Route(host: $0.host.split(separator: "@").last.map(String.init) ?? $0.host, port: $0.port) }
+        entries.append(Entry(id: next, date: date, trigger: trigger, machine: machine, host: routes[0].host, port: routes[0].port,
+                             routes: routes.count > 1 ? routes : nil, network: network.map(Network.init)))
         if entries.count > Self.limit { entries.removeFirst(entries.count - Self.limit) }
         next += 1
         return next - 1
@@ -219,6 +242,20 @@ public struct ConnectionLog: Codable, Equatable, Sendable {
 
     public mutating func mark(_ step: Step, for id: Int, after: TimeInterval) {
         edit(id) { if $0.outcome == nil { $0.steps.append(Mark(step: step, at: after)) } }
+    }
+
+    /// The attempt dials its address number `route`.
+    public mutating func dialled(_ route: Int, for id: Int, after: TimeInterval) {
+        edit(id) { if $0.outcome == nil, $0.routes?.indices.contains(route) == true { $0.routes?[route].from = after } }
+    }
+
+    public mutating func ended(_ route: Int, _ end: Route.End, for id: Int, after: TimeInterval) {
+        edit(id) {
+            // A first key that turned out no good is a failure after all.
+            guard let r = $0.routes, r.indices.contains(route), r[route].end == nil || r[route].end == .won else { return }
+            $0.routes?[route].end = end
+            $0.routes?[route].at = after
+        }
     }
 
     /// The first outcome stands.
@@ -261,9 +298,13 @@ extension ConnectionLog.Entry {
             let kind = !n.satisfied ? "no network" : n.wifi && n.cellular ? "Wi-Fi + cellular" : n.wifi ? "Wi-Fi" : n.cellular ? "cellular" : "other network"
             line += " | \(kind) | tunnel: \(n.tunnel ? "yes" : "no")" + (n.expensive ? " | expensive" : "")
         }
-        line += "\n  \(masked ? ConnectionLog.mask(host) + (port == 22 ? ":22" : ", other port") : "\(host):\(port)")"
-        if !masked { line += " (\(AddressKind(host).rawValue))" }
-        for s in steps { line += ", \(s.step.rawValue) \(Self.seconds(s.at))" }
+        let marks = steps.map { "\($0.step.rawValue) \(Self.seconds($0.at))" }
+        if let routes {
+            for r in routes { line += "\n  " + Self.place(r.host, r.port, masked: masked) + ": " + Self.fate(of: r, decided: outcome != nil || routes.contains { $0.end == .won }) }
+            if !marks.isEmpty { line += "\n  " + marks.joined(separator: ", ") }
+        } else {
+            line += "\n  " + ([Self.place(host, port, masked: masked)] + marks).joined(separator: ", ")
+        }
         switch outcome {
         case .connected: line += "\n  connected in \(Self.seconds(took ?? 0))"
         case .failed(let why):
@@ -273,6 +314,21 @@ extension ConnectionLog.Entry {
         case nil: line += "\n  in progress"
         }
         return line
+    }
+
+    private static func place(_ host: String, _ port: Int, masked: Bool) -> String {
+        masked ? ConnectionLog.mask(host) + (port == 22 ? ":22" : ", other port") : "\(host):\(port) (\(AddressKind(host).rawValue))"
+    }
+
+    /// `decided`: another address won, or the attempt is over.
+    private static func fate(of r: ConnectionLog.Route, decided: Bool) -> String {
+        guard let from = r.from else { return decided ? "not tried" : "not tried yet" }
+        let begun = "from \(seconds(from))"
+        switch r.end {
+        case .won: return "\(begun), answered first at \(seconds(r.at ?? 0))"
+        case .failed(let why): return "\(begun), \(why.words) at \(seconds(r.at ?? 0))"
+        case nil: return begun + (decided ? ", closed" : "")
+        }
     }
 
     private static func seconds(_ t: TimeInterval) -> String {
