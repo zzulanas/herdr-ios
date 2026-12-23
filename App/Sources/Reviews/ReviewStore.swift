@@ -34,7 +34,8 @@ final class ReviewStore {
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var readAgain = false
     /// Counts the reads of the index, and which of them the list is from.
-    @ObservationIgnored private var reads = 0, lastRead = 0
+    @ObservationIgnored private var reads = 0
+    @ObservationIgnored private var lastRead = 0
 
     init() {
         var folder = URL.cachesDirectory.appending(path: "reviews")

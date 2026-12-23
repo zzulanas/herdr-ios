@@ -130,7 +130,7 @@ final class MachineIdentityTests: XCTestCase {
 
     /// What a push calls the mock card "Checkout totals…" (see refs.json).
     private static let card = "912278e18deeed74"
-    private func review(_ core: String, _ name: String, card: String = Self.card) -> String { payload("t16", core: core, name: name, card: card) }
+    private func review(_ core: String, _ name: String, card: String = MachineIdentityTests.card) -> String { payload("t16", core: core, name: name, card: card) }
     private func reviewIsOpen(_ timeout: TimeInterval = 10) -> Bool {
         app.navigationBars["Change"].waitForExistence(timeout: timeout) && app.buttons["Approve"].waitForExistence(timeout: 10)
             && app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Checkout totals'")).firstMatch.exists
