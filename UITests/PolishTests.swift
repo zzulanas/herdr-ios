@@ -1,0 +1,161 @@
+import XCTest
+
+/// Touch sizes, the largest text, VoiceOver labels and what must stay in place, on demo data.
+/// Contrast is checked in HerdrKit (PaletteTests).
+final class PolishTests: XCTestCase {
+    private var app: XCUIApplication!
+    override func setUp() { continueAfterFailure = true }
+    override func tearDown() { XCUIDevice.shared.orientation = .portrait }
+
+    private func launch(open: String? = nil, _ env: [String: String] = [:], largest: Bool = false, mode: String = "chat") {
+        app = XCUIApplication()
+        app.launchEnvironment["HERDR_DEMO"] = "1"
+        if let open { app.launchEnvironment["HERDR_DEBUG_OPEN"] = open }
+        app.launchEnvironment.merge(env) { $1 }
+        app.launchArguments += ["-machines", "<5b5d>", "-agentViewMode", mode] + themeArgs
+        if largest { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+        app.launch()
+        allowNotifications()
+        sleep(1)
+    }
+
+    private func button(_ part: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+    }
+    private func field(_ label: String) -> XCUIElement { app.textFields[label].firstMatch }
+
+    private func assertTouchable(_ e: XCUIElement, _ what: String, line: UInt = #line) {
+        guard e.waitForExistence(timeout: 10) else { XCTFail("no \(what)", line: line); return }
+        XCTAssertGreaterThanOrEqual(e.frame.height, 43.5, "\(what) is \(e.frame.height) pt high", line: line)
+    }
+
+    // MARK: Touch
+
+    func testRowsChipsAndButtonsAreBigEnough() {
+        launch(["HERDR_DEMO_SUBAGENTS": "1"])
+        for name in ["OAuth", "Draft tests", "dotfiles"] { assertTouchable(button(name), name) }
+        launch(open: "webapp")
+        assertTouchable(button("Flaky e2e"), "a tab")
+        launch(open: "t14")
+        assertTouchable(button("Worked for"), "'Worked for'")
+        assertTouchable(button("Bash, Type-check"), "a step")
+    }
+
+    // MARK: Largest text
+
+    func testLargestText() {
+        launch(largest: true)
+        saveShot(app, "xxxl-home", in: self)
+        app.swipeUp(); sleep(1)
+        saveShot(app, "xxxl-home-scrolled", in: self)
+        launch(open: "t14", largest: true)
+        saveShot(app, "xxxl-chat", in: self)
+        launch(open: "settings", largest: true)
+        saveShot(app, "xxxl-settings", in: self)
+    }
+
+    func testQuestionCardFitsTheLargestText() {
+        launch(open: "t15", largest: true)
+        let card = app.descendants(matching: .any).matching(identifier: "dialog-question").firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        saveShot(app, "xxxl-question", in: self)
+        XCTAssertGreaterThan(card.frame.minY, app.navigationBars.firstMatch.frame.maxY - 1, "the question is under the bar")
+        let last = app.buttons["dialog-option-3"]
+        for _ in 0..<8 where !last.isHittable { card.swipeUp(velocity: .slow) }
+        XCTAssertTrue(last.isHittable, "can't scroll to the last option")
+        saveShot(app, "xxxl-question-end", in: self)
+    }
+
+    func testQuestionCardFitsOnItsSide() {
+        launch(open: "t15")
+        XCUIDevice.shared.orientation = .landscapeLeft; sleep(2)
+        let question = app.descendants(matching: .any).matching(identifier: "dialog-question").firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 10))
+        saveShot(app, "land-question", in: self)
+        XCTAssertGreaterThan(question.frame.minY, app.navigationBars.firstMatch.frame.maxY - 1, "the question is under the bar")
+    }
+
+    // MARK: VoiceOver
+
+    func testConnectFormFieldsHaveNames() {
+        launch(open: "settings")
+        button("Add machine").tap()
+        for name in ["Name", "Host", "Port", "User"] { XCTAssertTrue(field(name).waitForExistence(timeout: 5), "no field called \(name)") }
+        XCTAssertTrue(app.buttons["Share key"].exists)
+        saveShot(app, "form", in: self)
+    }
+
+    func testTheTerminalHasAName() {
+        launch(open: "t14", mode: "terminal")
+        XCTAssertTrue(app.descendants(matching: .any)["Terminal"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Terminal actions"].exists)
+    }
+
+    // MARK: Space
+
+    func testPageDotsFollowThePane() {
+        launch(open: "webapp")
+        let dots = app.descendants(matching: .any).matching(identifier: "page-dots").firstMatch
+        XCTAssertTrue(dots.waitForExistence(timeout: 10))
+        XCTAssertEqual(dots.value as? String, "1 of 2")
+        saveShot(app, "space", in: self)
+        app.swipeLeft(); sleep(1)
+        XCTAssertEqual(dots.value as? String, "2 of 2")
+    }
+
+    // MARK: Terminal
+
+    func testScrolledKeysStayClearOfHideKeyboard() {
+        launch(open: "t20")
+        let show = app.buttons["Show keyboard"]
+        XCTAssertTrue(show.waitForExistence(timeout: 10)); show.tap()
+        let hide = app.buttons["Hide keyboard"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 10)); sleep(1)
+        saveShot(app, "keys", in: self)
+        app.buttons["Up"].swipeLeft(); sleep(1)
+        saveShot(app, "keys-scrolled", in: self)
+        hide.tap()
+        XCTAssertTrue(show.waitForExistence(timeout: 5), "a key took the tap")
+    }
+
+    func testTerminalOnItsSide() {
+        launch(open: "t20")
+        XCUIDevice.shared.orientation = .landscapeLeft; sleep(2)
+        XCTAssertGreaterThan(app.descendants(matching: .any)["Terminal"].frame.minX, 20, "the text runs under the cutout")
+        saveShot(app, "land-terminal", in: self)
+    }
+
+    // MARK: Home
+
+    func testTheBannerLeavesTheListWhereItWas() {
+        launch()
+        let row = button("OAuth")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        let before = row.frame.minY
+        app.buttons["Settings"].firstMatch.tap()
+        let off = app.buttons["Disconnect"]
+        for _ in 0..<4 where !off.isHittable { app.swipeUp() }
+        off.tap()
+        app.navigationBars.buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["Disconnected"].waitForExistence(timeout: 5)); sleep(1)
+        saveShot(app, "home-disconnected", in: self)
+        XCTAssertEqual(row.frame.minY, before, accuracy: 1)
+    }
+
+    func testSpacesWithOneNameAreToldApart() {
+        launch(["HERDR_DEMO_TWINS": "1"])
+        for _ in 0..<4 where !button("Search · ").isHittable { app.swipeUp() }
+        XCTAssertTrue(button("Checkout · ").exists && button("Search · ").exists)
+        XCTAssertTrue(button("~/archive/webapp").exists)
+        saveShot(app, "twins", in: self)
+    }
+
+    // MARK: Chat
+
+    func testAnotherAgentsMessageSaysWhoSentIt() {
+        launch(open: "t14", ["HERDR_DEMO_AGENT_MESSAGE": "1"])
+        XCTAssertTrue(app.staticTexts["From t30 docs"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '<hc'")).firstMatch.exists)
+        saveShot(app, "agent-message", in: self)
+    }
+}

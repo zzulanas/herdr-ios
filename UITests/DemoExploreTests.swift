@@ -79,7 +79,7 @@ final class DemoExploreTests: XCTestCase {
 
     func testTourLargeText() {
         prefix = "xl-"
-        launch(args: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+        launch(args: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         tour()
     }
 }
