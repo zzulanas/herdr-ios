@@ -6,6 +6,11 @@ import XCTest
 final class BlockedCardTests: XCTestCase {
     private var app: XCUIApplication!
     override func setUp() { continueAfterFailure = false }
+    /// The app remembers Chat or Terminal; leave Chat for the other suites, also when a test fails halfway.
+    override func tearDown() {
+        let chat = app.buttons["Chat"].firstMatch
+        if chat.exists { chat.tap() }
+    }
 
     private func launch(dialog: String? = nil, draft: String? = nil, appearance: String = "dark", mode: String? = "chat") {
         app = XCUIApplication()
@@ -16,6 +21,16 @@ final class BlockedCardTests: XCTestCase {
         app.launchArguments += ["-appearance", appearance]
         if let mode { app.launchArguments += ["-agentViewMode", mode] }
         app.launch()
+        allowNotifications()
+    }
+
+    /// A fresh install asks about notifications, and the card offers nothing while an alert is over the app.
+    private static var asked = false
+    private func allowNotifications() {
+        guard !Self.asked else { return }
+        Self.asked = true
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+        if allow.waitForExistence(timeout: 5) { allow.tap() }
     }
 
     private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
@@ -88,6 +103,7 @@ final class BlockedCardTests: XCTestCase {
         app.launchEnvironment["HERDR_DEMO"] = "1"
         app.launchEnvironment["HERDR_DEBUG_OPEN"] = "t18"
         app.launch()
+        allowNotifications()
         let chat = app.buttons["Chat"].firstMatch, terminal = app.buttons["Terminal"].firstMatch
         XCTAssertTrue(chat.waitForExistence(timeout: 20))
         chat.tap()
@@ -95,8 +111,13 @@ final class BlockedCardTests: XCTestCase {
         el("composer").tap()
         el("composer").typeText(text)
         terminal.tap()
-        app.buttons["Send prompt"].tap()
-        let field = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue BEGINSWITH 'Message '")).firstMatch
+        // The bar slides down with the keyboard; a tap while it moves misses.
+        let prompt = app.buttons["Send prompt"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        var last = CGRect.null
+        for _ in 0..<20 where prompt.frame != last { last = prompt.frame; usleep(300_000) }
+        prompt.tap()
+        let field = el("terminal-composer")
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, text)
         chat.tap()

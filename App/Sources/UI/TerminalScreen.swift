@@ -290,6 +290,7 @@ private struct TerminalBottomBar: View {
                 .font(HF.ui(15.5))
                 .lineLimit(1...5)
                 .focused($composeFocused)
+                .accessibilityIdentifier("terminal-composer")
                 .textInputAutocapitalization(.sentences)
                 .submitLabel(.send)
                 .onSubmit(submit)

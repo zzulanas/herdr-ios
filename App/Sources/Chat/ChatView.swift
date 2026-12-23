@@ -501,14 +501,14 @@ private struct BlockedCard: View {
         // The agent's own words only when the screen says nothing: they can lag behind it.
         let about = asked?.detail ?? AgentDialog.visible(rec?.statusMessage ?? "")
         VStack(alignment: .leading, spacing: 10) {
-            Label(asked.flatMap { $0.question.isEmpty ? nil : $0.question } ?? "\(store.displayName(of: address)) needs you",
-                  systemImage: "hand.raised.fill")
+            iconLabel(asked.flatMap { $0.question.isEmpty ? nil : $0.question } ?? "\(store.displayName(of: address)) needs you",
+                      "hand.raised.fill")
                 .font(HF.ui(14.5, .semibold))
                 .foregroundStyle(HC.fg)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("dialog-question")
             if waiting, let note = card.note {
-                Label(Self.text(note), systemImage: "arrow.triangle.2.circlepath")
+                iconLabel(Self.text(note), "arrow.triangle.2.circlepath")
                     .font(HF.ui(13)).foregroundStyle(HC.blocked)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dialog-note")
@@ -557,6 +557,14 @@ private struct BlockedCard: View {
         case .changedNothingSent: "The question changed, so nothing was sent."
         case .uncheckedNothingSent: "Couldn't check the screen, so nothing was sent."
         }
+    }
+
+    /// A label whose icon says nothing the text doesn't, so VoiceOver skips it.
+    private func iconLabel(_ text: String, _ symbol: String) -> some View {
+        Label(text, systemImage: symbol)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
+            .accessibilityAddTraits(.isStaticText)
     }
 
     private func terminalLink(_ why: String) -> some View {
@@ -727,7 +735,7 @@ private struct ChatComposer: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(HC.accentFg)
                         .contentShape(.circle)
-                        .glassEffect(.regular.tint(HC.accent).interactive(), in: .circle)
+                        .glassEffect(.regular.tint(HC.accent.opacity(waiting ? 0.25 : 1)).interactive(), in: .circle)
                         .disabled(waiting || sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .opacity(waiting ? 0.4 : 1)
                         .accessibilityLabel("Send")
