@@ -41,6 +41,7 @@ struct ReviewScreen: View {
                 .padding(.bottom, 24)
             }
             ReviewAnswerBar(place: place, card: card, gone: gone, agent: agent)
+                .layoutPriority(1)      // else it gets half the height at most, and comments shrink to one line
         }
         .background(HC.canvas)
         .navigationTitle((card?.kind ?? entry?.kind)?.title ?? "Review")

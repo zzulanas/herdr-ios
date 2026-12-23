@@ -343,6 +343,7 @@ final class ReviewTests: XCTestCase {
         XCTAssertTrue(all.waitForExistence(timeout: 10), "it's cut, and there is no way to the rest")
         saveShot(app, "answer-elsewhere-long", in: self)
         let cut = text(app, "Looks good, and thank you").frame.height
+        XCTAssertGreaterThan(cut, 110, "it was squeezed to fewer than eight lines")
         all.tap()
         let whole = app.staticTexts["whole-comment"]
         XCTAssertTrue(whole.waitForExistence(timeout: 5), "it didn't open")
@@ -354,6 +355,35 @@ final class ReviewTests: XCTestCase {
         app.buttons["Done"].tap()
         XCTAssertTrue(whole.waitForNonExistence(timeout: 5))
         XCTAssertTrue(text(app, "Another answer was there first").exists)
+    }
+
+    private static let longComment = "Ship it" + String(repeating: ", but only after the release notes are done", count: 8)
+
+    /// A label holds the whole text however little of it is drawn, so this looks at heights.
+    func testTwoLongCommentsKeepTheirLines() {
+        let app = launchToAnswer("elsewhere-long")
+        write(Self.longComment, app)
+        app.buttons["review-send"].tap()
+        XCTAssertTrue(text(app, "Your comment, not saved:").waitForExistence(timeout: 10))
+        sleep(1)
+        saveShot(app, "answer-two-long-comments", in: self)
+        for s in ["Looks good, and thank you", "Ship it, but only"] {
+            XCTAssertGreaterThan(text(app, s).frame.height, 70, "\(s) was squeezed to fewer than five lines")
+        }
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == 'Show the whole comment'")).count, 2)
+    }
+
+    func testTheyApprovedButYouCommented() {
+        let app = launchToAnswer("elsewhere-approved")
+        write("Ship it on Monday", app)
+        app.buttons["review-send"].tap()
+        XCTAssertTrue(text(app, "so your comment wasn't saved or sent").waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, "Approved").exists)
+        XCTAssertTrue(text(app, "Your comment, not saved:").exists && text(app, "Ship it on Monday").exists, "your comment is lost")
+        XCTAssertFalse(text(app, "The saved comment:").exists, "they wrote none")
+        saveShot(app, "answer-elsewhere-approved", in: self)
+        XCTAssertEqual(reached("saved"), [])
+        XCTAssertEqual(reached("typed"), [])
     }
 
     func testBothApproved() {
@@ -477,7 +507,7 @@ final class ReviewTests: XCTestCase {
 
     /// What became of an answer is read on the phone only, so it has to fit at any text size.
     private func expectLarge(_ answer: String, _ expected: String, _ shot: String, open: String = "review:change", comment: String? = nil,
-                             also: [String] = [], button: String? = nil, line: UInt = #line) {
+                             also: [String] = [], lines: Int = 1, button: String? = nil, line: UInt = #line) {
         try? FileManager.default.removeItem(at: log)
         let app = launch("1", open: open, args: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"],
                          env: ["HERDR_DEMO_ANSWER": answer, "HERDR_DEMO_ANSWER_LOG": log.path])
@@ -491,6 +521,7 @@ final class ReviewTests: XCTestCase {
             let part = text(app, s).frame
             XCTAssertGreaterThan(part.minY, bar.maxY, "\(s) runs off the top", line: line)
             XCTAssertLessThan(part.maxY, window.maxY, "\(s) runs off the bottom", line: line)
+            if also.contains(s) { XCTAssertGreaterThan(part.height, CGFloat(lines) * 22, "\(s) was squeezed", line: line) }
         }
         if let button { XCTAssertTrue(app.buttons[button].isHittable, "\(button) can't be tapped", line: line) }
         app.terminate()
@@ -506,7 +537,9 @@ final class ReviewTests: XCTestCase {
     func testLargeTextWhenAnAnswerIsUnsure() {
         expectLarge("elsewhere", "Another answer was there first", "elsewhere", comment: "Ship it, but only after the release notes are done.",
                     also: ["Looks good, but wait for Monday.", "Your comment, not saved:", "Ship it, but only"], button: "review-terminal")
-        expectLarge("elsewhere-long", "Another answer was there first", "elsewhere-long", also: ["Looks good, and thank you"], button: "Show the whole comment")
+        expectLarge("elsewhere-long", "Another answer was there first", "elsewhere-long", also: ["Looks good, and thank you"], lines: 3, button: "Show the whole comment")
+        expectLarge("elsewhere-long", "Another answer was there first", "two-long-comments", comment: Self.longComment,
+                    also: ["Looks good, and thank you", "Ship it, but only"], lines: 3, button: "review-terminal")
         expectLarge("no-reply", "may or may not have been told", "no-reply")
         expectLarge("save-no-reply", "This may not be saved", "save-no-reply", button: "Try again")
         expectLarge("", "to read your comment", "commented", comment: "Wait for Monday")
