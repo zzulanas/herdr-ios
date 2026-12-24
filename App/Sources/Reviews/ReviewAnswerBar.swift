@@ -128,7 +128,7 @@ struct ReviewAnswerBar: View {
             .buttonStyle(.plain).contentShape(.circle)
             .glassEffect(.regular.interactive(), in: .circle)
             .accessibilityLabel("Close comment")
-            TextField("Comment", text: text, axis: .vertical)
+            TextField("Comment", text: text, prompt: .placeholder("Comment", onGlass: true), axis: .vertical)
                 .font(HF.ui(15.5))
                 .lineLimit(1...6)
                 .focused($focused)

@@ -15,7 +15,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Machines") {
+                Section {
                     ForEach(store.machines) { m in
                         Button { editing = m } label: { HStack(spacing: 12) {
                             Image(systemName: "server.rack").font(.system(size: 17)).foregroundStyle(HC.muted).frame(width: 22).accessibilityHidden(true)
@@ -45,7 +45,7 @@ struct SettingsView: View {
                         }
                     }
                     if store.phase == .connected {
-                        Button("Disconnect", role: .destructive) { store.disconnect() }
+                        Button(role: .destructive) { store.disconnect() } label: { Text.destructive("Disconnect") }
                     } else if store.activeMachine != nil {
                         Button("Reconnect") { store.reconnect() }
                     }
@@ -58,10 +58,10 @@ struct SettingsView: View {
                             Text("\(host) showed another host key. No login was sent there, but someone may be intercepting connections to it.")
                                 .font(HF.ui(13)).foregroundStyle(HC.blocked)
                         }
-                        if store.mayForgetHostKey(m) { Button("Forget host key", role: .destructive) { confirmForget = m } }
+                        if store.mayForgetHostKey(m) { Button(role: .destructive) { confirmForget = m } label: { Text.destructive("Forget host key") } }
                     }
                     NavigationLink("Connection log") { ConnectionLogScreen() }
-                }
+                } header: { Text.formNote("Machines") }
                 .confirmationDialog("Forget the host key?", isPresented: Binding(get: { confirmForget != nil }, set: { if !$0 { confirmForget = nil } }),
                                     titleVisibility: .visible, presenting: confirmForget) { m in
                     Button("Forget", role: .destructive) { store.forgetHostKey(m); if store.phase != .connected { store.reconnect() } }
@@ -71,7 +71,7 @@ struct SettingsView: View {
 
                 NotificationSection(showSetup: $showNotifierSetup)
 
-                Section("Appearance") {
+                Section {
                     Picker("Theme", selection: $appearance) {
                         Text("System").tag("system")
                         Text("Graphite (dark)").tag("dark")
@@ -92,21 +92,21 @@ struct SettingsView: View {
                     }
                     Text("Terminals mirror the desktop's size and scale down to fit (min 7 pt). Pinch to zoom; use Fit to phone in a terminal's menu to resize the program instead.")
                         .font(HF.ui(12.5)).foregroundStyle(HC.dim)
-                }
+                } header: { Text.formNote("Appearance") }
 
                 ModSettingsView()
 
-                Section("About") {
-                    LabeledContent("Herdr for iOS", value: appVersion)
+                Section {
+                    about("Herdr for iOS", appVersion)
                     if let h = store.hello {
-                        LabeledContent("Core", value: h.coreName)
-                        LabeledContent("herdr-core", value: h.version)
-                        LabeledContent("Core id", value: String(h.coreID.prefix(12)))
+                        about("Core", h.coreName)
+                        about("herdr-core", h.version)
+                        about("Core id", String(h.coreID.prefix(12)))
                     } else {
-                        LabeledContent("Core", value: "Not connected")
+                        about("Core", "Not connected")
                     }
                     NavigationLink("Licenses") { LicensesView() }
-                }
+                } header: { Text.formNote("About") }
             }
             .scrollContentBackground(.hidden)
             .background(HC.canvas)
@@ -135,6 +135,10 @@ struct SettingsView: View {
             }
         }
         .presentationDragIndicator(.visible)
+    }
+
+    private func about(_ title: String, _ value: String) -> some View {
+        LabeledContent(title) { Text(value).foregroundStyle(HC.muted) }
     }
 
     private var appVersion: String {

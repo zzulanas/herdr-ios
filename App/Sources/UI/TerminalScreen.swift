@@ -302,7 +302,8 @@ private struct TerminalBottomBar: View {
         let draft = Binding { store.draft(for: address) } set: { store.setDraft($0, for: address) }
         return HStack(spacing: 8) {
             glassIcon("xmark", label: "Close") { composing = false; composeFocused = false }
-            TextField(isAgent ? "Message \(store.displayName(of: address))" : "Command", text: draft, axis: .vertical)
+            let prompt = isAgent ? "Message \(store.displayName(of: address))" : "Command"
+            TextField(prompt, text: draft, prompt: .placeholder(prompt, onGlass: true), axis: .vertical)
                 .font(HF.ui(15.5))
                 .lineLimit(1...5)
                 .focused($composeFocused)

@@ -165,6 +165,20 @@ extension View {
     }
 }
 
+extension Text {
+    /// What an empty field shows: iOS's own grey for that can't be read. Glass is paler than a card
+    /// in Graphite, so it takes the stronger grey.
+    static func placeholder(_ s: String, onGlass: Bool = false) -> Text {
+        Text(s).foregroundStyle(onGlass ? HC.muted : HC.dim)
+    }
+
+    /// A Form's section header or footer, which iOS writes in a grey too pale on Paper.
+    static func formNote(_ s: String) -> Text { Text(s).foregroundStyle(HC.dim) }
+
+    /// The label of a destructive button: iOS's own red is too pale on Paper, and in a Form on Graphite.
+    static func destructive(_ s: String) -> Text { Text(s).foregroundStyle(HC.blocked) }
+}
+
 /// Like `.plain`, but a disabled label keeps its colours: `.plain` draws it at about half, which can't
 /// be read. For buttons that say something while disabled ("Saving…"), or that show it their own way.
 struct UnfadedButton: ButtonStyle {

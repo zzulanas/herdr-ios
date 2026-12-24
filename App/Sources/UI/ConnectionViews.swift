@@ -83,7 +83,7 @@ struct MachineForm: View {
                     divider
                     SideBySide(spacing: 8) {
                         fieldLabel("Password")
-                        SecureField("Stored in the Keychain", text: $password)
+                        SecureField("Password", text: $password, prompt: .placeholder("Stored in the Keychain"))
                             .font(HF.ui(15.5)).textContentType(.password).accessibilityLabel("Password")
                     }
                     .padding(.horizontal, 14).padding(.vertical, 6).frame(minHeight: HM.rowHeight)
@@ -233,7 +233,7 @@ struct MachineForm: View {
     private func field(_ label: String, text: Binding<String>, prompt: String, keyboard: UIKeyboardType = .default, wide: Bool = false) -> some View {
         SideBySide(spacing: 8) {
             fieldLabel(label, wide: wide)
-            TextField(prompt, text: text)
+            TextField(label, text: text, prompt: .placeholder(prompt))
                 .font(HF.ui(15.5))
                 .foregroundStyle(HC.fg)
                 .keyboardType(keyboard)

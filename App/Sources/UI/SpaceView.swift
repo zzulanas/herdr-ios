@@ -18,7 +18,7 @@ struct SpaceView: View {
                 content(space)
             } else {
                 ContentUnavailableView("Space closed", systemImage: "square.dashed",
-                                       description: Text("This space is no longer in the layout."))
+                                       description: Text("This space is no longer in the layout.").foregroundStyle(HC.dim))
             }
         }
         .background(HC.canvas)
@@ -72,7 +72,7 @@ struct SpaceView: View {
                 ContentUnavailableView {
                     Label("No tabs", systemImage: "rectangle.stack")
                 } description: {
-                    Text("Start an agent or a shell here.")
+                    Text("Start an agent or a shell here.").foregroundStyle(HC.dim)
                 } actions: {
                     Button("New agent") { nav.newAgentSpace = space.id; nav.showNewAgent = true }
                         .herdrProminent()

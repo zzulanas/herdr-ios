@@ -69,9 +69,9 @@ struct NotificationSection: View {
                 .disabled(testing || !push.registered(on: store.activeMachine))
             }
         } header: {
-            Text("Notifications")
+            Text.formNote("Notifications")
         } footer: {
-            Text("\(store.machineTitle) sends the notifications: it pushes to Apple directly when an agent needs you or finishes, so they arrive even when Herdr is closed.")
+            Text.formNote("\(store.machineTitle) sends the notifications: it pushes to Apple directly when an agent needs you or finishes, so they arrive even when Herdr is closed.")
         }
     }
 
@@ -200,16 +200,16 @@ struct NotifierSetup: View {
                             if keyPEM != nil { Image(systemName: "checkmark").foregroundStyle(HC.done) }
                         }
                     }
-                    TextField("Key ID", text: $keyID.text)
+                    TextField("Key ID", text: $keyID.text, prompt: .placeholder("Key ID"))
                         .textInputAutocapitalization(.characters).autocorrectionDisabled()
                         .font(HF.mono(15))
-                    TextField("Team ID", text: $teamID)
+                    TextField("Team ID", text: $teamID, prompt: .placeholder("Team ID"))
                         .textInputAutocapitalization(.characters).autocorrectionDisabled()
                         .font(HF.mono(15))
                 } header: {
-                    Text("APNs key")
+                    Text.formNote("APNs key")
                 } footer: {
-                    Text("Create one at developer.apple.com → Certificates, IDs & Profiles → Keys, with Apple Push Notifications service enabled. It's stored only on \(store.machineTitle) (~/.config/herdr-ios, readable by you alone).")
+                    Text.formNote("Create one at developer.apple.com → Certificates, IDs & Profiles → Keys, with Apple Push Notifications service enabled. It's stored only on \(store.machineTitle) (~/.config/herdr-ios, readable by you alone).")
                 }
                 Section {
                     Button { install() } label: {
@@ -223,7 +223,7 @@ struct NotifierSetup: View {
                         Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(HC.blocked).font(HF.ui(13.5))
                     }
                 } footer: {
-                    Text("Copies herdr-notify (a short Python script) to \(store.machineTitle), runs it as a systemd user service, and sends a test notification.")
+                    Text.formNote("Copies herdr-notify (a short Python script) to \(store.machineTitle), runs it as a systemd user service, and sends a test notification.")
                 }
             }
             .navigationTitle("Notifications")
