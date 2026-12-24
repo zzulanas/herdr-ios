@@ -62,8 +62,10 @@ struct SpaceView: View {
                                 .tag(i)
                         }
                     }
-                    .tabViewStyle(.page(indexDisplayMode: tab.panes.count > 1 ? .always : .never))
-                    .indexViewStyle(.page(backgroundDisplayMode: .interactive))
+                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    .overlay(alignment: .bottom) {
+                        if tab.panes.count > 1 { PageDots(count: tab.panes.count, index: $paneIndex) }
+                    }
                     .id(tab.id)
                 }
             } else {
@@ -73,7 +75,7 @@ struct SpaceView: View {
                     Text("Start an agent or a shell here.")
                 } actions: {
                     Button("New agent") { nav.newAgentSpace = space.id; nav.showNewAgent = true }
-                        .buttonStyle(.glassProminent)
+                        .herdrProminent()
                 }
             }
         }
@@ -93,12 +95,35 @@ struct SpaceView: View {
     }
 }
 
+/// The system's page dots are white, which can't be seen on Paper.
+private struct PageDots: View {
+    var count: Int
+    @Binding var index: Int
+
+    var body: some View {
+        HStack(spacing: 9) {
+            ForEach(0..<count, id: \.self) { i in
+                Circle().fill(i == index ? HC.fg : HC.idle).frame(width: 7, height: 7)
+            }
+        }
+        .frame(height: 44)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Pane")
+        .accessibilityValue("\(index + 1) of \(count)")
+        .accessibilityAdjustableAction { d in
+            withAnimation { index = min(max(index + (d == .increment ? 1 : -1), 0), count - 1) }
+        }
+        .accessibilityIdentifier("page-dots")
+    }
+}
+
 /// Horizontally scrolling glass chips, one per tab, tinted by status.
 struct TabChipBar: View {
     @Environment(AppStore.self) private var store
     var space: SpaceRef
     var selected: String?
     var onSelect: (String) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -110,7 +135,7 @@ struct TabChipBar: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 3)
                 }
             }
             .scrollIndicators(.hidden)
@@ -130,15 +155,17 @@ struct TabChipBar: View {
                     .font(HF.ui(14, isSel ? .semibold : .medium))
                     .foregroundStyle(isSel ? HC.fg : HC.muted)
                     .lineLimit(1)
-                    .frame(maxWidth: 170)
+                    .frame(maxWidth: typeSize.isAccessibilitySize ? 320 : 170)
                 StatusMark(attention: att, compact: true)
             }
             .padding(.horizontal, 12)
-            .frame(height: 34)
+            .frame(minHeight: 34)
+            .glassEffect(glass(att, selected: isSel), in: .rect(cornerRadius: HM.chipRadius))
+            .padding(.vertical, 5)          // looks 34 pt, 44 to touch
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .contentShape(.rect(cornerRadius: HM.chipRadius))
-        .glassEffect(glass(att, selected: isSel), in: .rect(cornerRadius: HM.chipRadius))
+        .accessibilityAddTraits(isSel ? .isSelected : [])
     }
 
     private func glass(_ a: Attention, selected: Bool) -> Glass {
@@ -171,6 +198,8 @@ struct PaneCard: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(spoken(addr))       // not the whole preview
+                .accessibilityHint("Opens the terminal")
             } else if let mod = pane.mod {
                 HStack {
                     Image(systemName: "puzzlepiece.extension").foregroundStyle(HC.muted)
@@ -189,6 +218,18 @@ struct PaneCard: View {
         .herdrCard()
     }
 
+    private func spoken(_ addr: String) -> String {
+        let status = switch store.attention(of: addr) {
+        case .working: "Working"
+        case .blocked: "Needs you"
+        case .done: "Done"
+        case .idle: "Idle"
+        case .none: ""
+        }
+        return [store.displayName(of: addr), status, store.tildePath(store.terminals[addr]?.cwd ?? "", on: addr)]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
     private func header(_ addr: String) -> some View {
         let rec = store.terminals[addr]
         return HStack(spacing: 8) {
@@ -199,8 +240,8 @@ struct PaneCard: View {
             StatusMark(attention: store.attention(of: addr))
             Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(HC.dim)
         }
-        .padding(.horizontal, 12)
-        .frame(height: 40)
+        .padding(.horizontal, 12).padding(.vertical, 4)
+        .frame(minHeight: 40)
     }
 }
 

@@ -9,6 +9,7 @@ struct StatusMark: View {
     var attention: Attention
     /// Compact form: blocked becomes a small "!" square (tabs, chips, nav bar).
     var compact = false
+    @ScaledMetric(relativeTo: .caption) private var box = 15.0
 
     var body: some View {
         mark.accessibilityLabel(label)
@@ -31,17 +32,19 @@ struct StatusMark: View {
         case .blocked:
             if compact {
                 Text("!")
-                    .font(HF.ui(10.5, .bold))
+                    .font(HF.ui(10.5, .bold, relativeTo: .caption))
                     .foregroundStyle(HC.blocked)
-                    .frame(width: 15, height: 15)
+                    .frame(width: box, height: box)
                     .background(HC.blocked.opacity(0.15), in: .rect(cornerRadius: 4))
+                    .background(HC.background, in: .rect(cornerRadius: 4))      // not the row's selection
             } else {
                 Text("Needs you")
                     .font(HF.ui(11, .semibold, relativeTo: .caption))
                     .foregroundStyle(HC.blocked)
                     .padding(.horizontal, 6)
-                    .frame(height: 19)
+                    .frame(minHeight: 19)
                     .background(HC.blocked.opacity(0.15), in: .rect(cornerRadius: 5))
+                    .background(HC.background, in: .rect(cornerRadius: 5))
                     .fixedSize()
             }
         case .done:
@@ -90,6 +93,7 @@ struct SpaceBadge: View {
             .foregroundStyle(noColor ? HC.muted : .white)
             .frame(width: size, height: size)
             .background(noColor ? HC.selected : HC.badge(colorKey), in: .rect(cornerRadius: size * 5 / 18))
+            .accessibilityHidden(true)      // the name is always beside it
     }
 
     /// Stable color for a space when the desktop's shared.json assignment isn't known.
@@ -143,7 +147,7 @@ struct AgentRowView: View {
                 if indent { elbow }
                 ProgramIcon(program: row.program, size: indent ? 15 : 18).padding(.top, 3)
                 VStack(alignment: .leading, spacing: 4) {
-                    name.lineLimit(3)
+                    name
                     parentLine
                     HStack(spacing: 8) {
                         StatusMark(attention: row.attention)
@@ -155,6 +159,7 @@ struct AgentRowView: View {
                 Spacer(minLength: 0)
             }
             .padding(.vertical, 6)
+            .frame(minHeight: HM.rowHeight)
             .contentShape(.rect)
             .accessibilityElement(children: .combine)
         } else {
@@ -176,9 +181,9 @@ struct AgentRowView: View {
 
     @ViewBuilder private var parentLine: some View {
         if let parentName {
-            Text("Sub-agent of \(parentName)").font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.muted).lineLimit(1)
+            Text("Sub-agent of \(parentName)").font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.muted).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         } else if let machine, !indent {
-            Text("On \(machine)").font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.muted).lineLimit(1)
+            Text("On \(machine)").font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.muted).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         }
     }
 
@@ -196,9 +201,21 @@ struct AgentRowView: View {
             }
             StatusMark(attention: row.attention)
         }
-        .frame(minHeight: indent ? 38 : parentName != nil || machine != nil ? 52 : HM.rowHeight)
+        .frame(minHeight: parentName != nil || machine != nil ? 52 : HM.rowHeight)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Side by side; one above the other at accessibility text sizes, where words would break.
+struct SideBySide<Content: View>: View {
+    var spacing: CGFloat = 10
+    @ViewBuilder var content: Content
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: spacing)) : AnyLayout(HStackLayout(spacing: spacing))
+        layout { content }
     }
 }
 
@@ -255,7 +272,14 @@ struct SectionLabel: View {
 struct ConnectionDot: View {
     var phase: ConnectionPhase
     var body: some View {
-        Circle().fill(color).frame(width: 7, height: 7)
+        Circle().fill(color).frame(width: 7, height: 7).accessibilityLabel(label)
+    }
+    private var label: String {
+        switch phase {
+        case .connected: "Connected"
+        case .connecting: "Connecting"
+        case .failed, .idle: "Not connected"
+        }
     }
     private var color: Color {
         switch phase {
@@ -306,6 +330,19 @@ extension AppStore {
         if let p = programName(of: address) { return p }
         guard let rec = terminals[address] else { return nil }
         return ProgramGuess.key(statusApp: rec.statusApp, argv: rec.argv)
+    }
+
+    /// What tells spaces with the same name and folder apart in a list, by space id.
+    func spacesToldApart() -> [String: String] {
+        let twins = Dictionary(grouping: spaces) { spaceName($0) }.values.filter { $0.count > 1 }.map { Set($0.map(\.id)) }
+        guard !twins.isEmpty else { return [:] }
+        return Names.toldApart(spaces.filter { s in twins.contains { $0.contains(s.id) } }.map { s in
+            let tabs = s.tabs.enumerated().map { i, t -> String in
+                guard t.name.isEmpty else { return t.name }
+                return t.panes.lazy.compactMap(\.terminal).first.map { displayName(of: $0) } ?? tabName(t, index: i)
+            }
+            return Names.ListedSpace(id: s.id, name: spaceName(s), folder: tildePath(s.folder), tabs: tabs)
+        })
     }
 
     /// The machine a terminal runs on, to show.

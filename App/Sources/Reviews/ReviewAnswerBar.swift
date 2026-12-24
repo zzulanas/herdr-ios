@@ -71,15 +71,15 @@ struct ReviewAnswerBar: View {
         HStack(spacing: 8) {
             Button { if let card { reviews.answer(card, at: place, .approve) } } label: {
                 HStack(spacing: 7) {
-                    if saving { ProgressView().controlSize(.small).tint(HC.accentFg) } else { Image(systemName: "checkmark") }
+                    if saving { ProgressView().controlSize(.small).tint(HC.fg) } else { Image(systemName: "checkmark") }
                     Text(saving ? "Saving…" : "Approve").lineLimit(1).minimumScaleFactor(0.7)
                 }
-                .font(HF.ui(16, .semibold)).foregroundStyle(HC.accentFg)
+                .font(HF.ui(16, .semibold)).foregroundStyle(ink(canAnswer))
                 .frame(maxWidth: .infinity, minHeight: 50)
                 .contentShape(.capsule)
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.tint(HC.accent.opacity(canAnswer ? 1 : 0.3)).interactive(), in: .capsule)
+            .buttonStyle(UnfadedButton())
+            .glassEffect(.regular.tint(fill(canAnswer)).interactive(), in: .capsule)
             .disabled(!canAnswer)
             .accessibilityHint("Saves your approval and tells the agent. It does nothing else.")
             side("Comment", "text.bubble") { writing = true; focused = true }
@@ -89,6 +89,10 @@ struct ReviewAnswerBar: View {
     }
 
     private var canAnswer: Bool { online && !saving }
+
+    /// "Saving…" is there to be read, and the glass under it is lighter than its tint: grey was 3.5:1 there.
+    private func ink(_ enabled: Bool) -> Color { enabled ? HC.accentFg : saving ? HC.fg : HC.muted }
+    private func fill(_ enabled: Bool) -> Color { HC.accent.opacity(enabled ? 1 : 0.2) }
 
     private func side(_ title: String, _ symbol: String, wide: Bool = false, _ run: @escaping () -> Void) -> some View {
         Button(action: run) {
@@ -134,13 +138,13 @@ struct ReviewAnswerBar: View {
                 .glassEffect(.regular, in: .rect(cornerRadius: 22))
             Button { if let card { reviews.answer(card, at: place, .comment) } } label: {
                 Group {
-                    if saving { ProgressView().controlSize(.small).tint(HC.accentFg) }
+                    if saving { ProgressView().controlSize(.small).tint(HC.fg) }
                     else { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)) }
                 }
-                .foregroundStyle(HC.accentFg).frame(width: 44, height: 44)
+                .foregroundStyle(ink(ready)).frame(width: 44, height: 44)
             }
-            .buttonStyle(.plain).contentShape(.circle)
-            .glassEffect(.regular.tint(HC.accent.opacity(ready ? 1 : 0.3)).interactive(), in: .circle)
+            .buttonStyle(UnfadedButton()).contentShape(.circle)
+            .glassEffect(.regular.tint(fill(ready)).interactive(), in: .circle)
             .disabled(!ready)
             .accessibilityLabel("Send comment")
             .accessibilityIdentifier("review-send")
@@ -226,7 +230,36 @@ struct ReviewAnswerBar: View {
         }
     }
 
+    /// Its text scrolls when there's no room for all of it, as on a phone on its side; the buttons stay in view.
     private func statusPanel(_ s: Status) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            UpToItsContent {
+                ScrollView { statusText(s) }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicatorsFlash(onAppear: true)
+                    .accessibilityIdentifier("review-status")
+            }
+            if s.again != nil || agent != nil {
+                HStack(spacing: 8) {
+                    if let again = s.again {
+                        Button(action: again.run) {
+                            Text(again.title).font(HF.ui(16, .semibold)).foregroundStyle(ink(online)).lineLimit(1).minimumScaleFactor(0.7)
+                                .frame(maxWidth: .infinity, minHeight: 46).contentShape(.capsule)
+                        }
+                        .buttonStyle(UnfadedButton())
+                        .background(fill(online), in: .capsule)
+                        .disabled(!online)
+                    }
+                    terminalButton(wide: s.again == nil)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+    }
+
+    private func statusText(_ s: Status) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Image(systemName: s.symbol).font(.system(size: 17, weight: .semibold)).foregroundStyle(HC.accent).accessibilityHidden(true)
@@ -250,31 +283,30 @@ struct ReviewAnswerBar: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         label("Your comment, not saved:")
                         Spacer(minLength: 0)
-                        Button(copied ? "Copied" : "Copy") { UIPasteboard.general.string = dropped; copied = true }
-                            .font(HF.ui(13.5, .semibold, relativeTo: .footnote)).foregroundStyle(HC.accent)
-                            .padding(.vertical, 8).contentShape(.rect).buttonStyle(.plain)
-                            .accessibilityLabel(copied ? "Copied your comment" : "Copy your comment")
+                        Button { UIPasteboard.general.string = dropped; copied = true } label: {
+                            Text(copied ? "Copied" : "Copy").font(HF.ui(13.5, .semibold, relativeTo: .footnote)).foregroundStyle(HC.accent)
+                                .frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(copied ? "Copied your comment" : "Copy your comment")
                     }
                     comment(dropped, "Not saved", alone: s.quote == nil)
                 }
             }
-            if s.again != nil || agent != nil {
-                HStack(spacing: 8) {
-                    if let again = s.again {
-                        Button(action: again.run) {
-                            Text(again.title).font(HF.ui(16, .semibold)).foregroundStyle(HC.accentFg).lineLimit(1).minimumScaleFactor(0.7)
-                                .frame(maxWidth: .infinity, minHeight: 46).contentShape(.capsule)
-                        }
-                        .buttonStyle(.plain)
-                        .background(HC.accent.opacity(online ? 1 : 0.3), in: .capsule)
-                        .disabled(!online)
-                    }
-                    terminalButton(wide: s.again == nil)
-                }
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+    }
+}
+
+/// A scroll view as high as what's in it, or as the room there is if that's less.
+private struct UpToItsContent: SwiftUI.Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        let content = view.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? content.width, height: min(content.height, proposal.height ?? .infinity))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }

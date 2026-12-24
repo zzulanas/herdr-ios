@@ -13,6 +13,8 @@ struct ChatView: View {
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var pinned = true
     @State private var landed = false
+    /// How tall the chat is, with the card and the composer.
+    @State private var room: CGFloat = 1000
 
     /// What changes the bottom of the chat.
     private struct BottomKey: Equatable { var revision: Int; var working: Bool; var blocked: Bool }
@@ -60,12 +62,18 @@ struct ChatView: View {
         .background(HC.canvas)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
-                if att == .blocked { BlockedCard(address: address) }
+                if att == .blocked { BlockedCard(address: address, room: room) }
                 ChatComposer(address: address, working: att == .working,
                              waiting: AgentSend.isWaitingOnChoice(rec?.statusWord))
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
+        }
+        // As high as the room there is, not as what's in it: a tall card would make its own room.
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .bottom)
+        // Without the keyboard, or the card would change its layout with it.
+        .background {
+            Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }.ignoresSafeArea(.keyboard)
         }
         .onAppear { model.start(store: store) }
         .onDisappear { model.stop() }
@@ -95,7 +103,7 @@ struct ChatView: View {
                 Button { shownTurns += Self.turnPage } label: {
                     Label("Show \(min(Self.turnPage, model.turns.count - shown.count)) earlier", systemImage: "chevron.up")
                         .font(HF.ui(13, .medium)).foregroundStyle(HC.dim)
-                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
             }
@@ -135,8 +143,15 @@ private struct TurnView: View {
             }
             switch turn.prompt {
             case .user(let s): UserBubble(text: s)
-            case .note(let s): chip("bell", s)
-            case .command(let s): chip("command", s, mono: true)
+            case .mixed(let parts):
+                ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                    switch part {
+                    case .person(let s): UserBubble(text: s)
+                    case .agent(let m): AgentBubble(message: m)
+                    }
+                }
+            case .note(let s): Chip(symbol: "bell", text: s)
+            case .command(let s): Chip(symbol: "command", text: s, mono: true)
             case nil: EmptyView()
             }
             let running = isLast && turn.durationMs == nil && working
@@ -175,36 +190,75 @@ private struct TurnView: View {
         .overlay(alignment: .leading) { HC.border.frame(width: 1.5) }
     }
 
-    private func chip(_ symbol: String, _ text: String, mono: Bool = false) -> some View {
-        Label(text, systemImage: symbol)
-            .font(mono ? HF.mono(12.5) : HF.ui(12.5))
-            .foregroundStyle(HC.muted)
-            .lineLimit(2)
-            .padding(.horizontal, 12).padding(.vertical, 7)
-            .background(HC.raised, in: .capsule)
-            .frame(maxWidth: .infinity)
-    }
-
     private func divider(_ text: String) -> some View {
         HStack(spacing: 10) {
             HC.border.frame(height: 1)
-            Text(text).font(HF.ui(11.5, .medium)).foregroundStyle(HC.dim).fixedSize()
+            Text(text).font(HF.ui(11.5, .medium)).foregroundStyle(HC.dim).multilineTextAlignment(.center).layoutPriority(1)
             HC.border.frame(height: 1)
         }
     }
 }
 
+/// A notification or command. A long one shows two lines until tapped.
+private struct Chip: View {
+    let symbol: String
+    let text: String
+    var mono = false
+    @State private var open = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if text.count > (typeSize.isAccessibilitySize ? 20 : 60) {
+            Button { withAnimation(.smooth(duration: 0.2)) { open.toggle() } } label: { label(lines: open ? nil : 2) }
+                .buttonStyle(.plain)
+                .accessibilityHint(open ? "Shows less" : "Shows all of it")
+        } else {
+            label(lines: nil)
+        }
+    }
+
+    private func label(lines: Int?) -> some View {
+        Label(text, systemImage: symbol)
+            .font(mono ? HF.mono(12.5) : HF.ui(12.5))
+            .foregroundStyle(HC.muted)
+            .lineLimit(lines)
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(HC.raised, in: .rect(cornerRadius: 16))
+            .frame(maxWidth: .infinity)
+    }
+}
+
 private struct UserBubble: View {
     let text: String
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         HStack {
-            Spacer(minLength: 48)
+            Spacer(minLength: typeSize.isAccessibilitySize ? 12 : 48)
             ChatMarkdown.styled(text, size: 15.5)
                 .foregroundStyle(HC.fg)
                 .textSelection(.enabled)
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(HC.accent.opacity(0.16), in: .rect(cornerRadius: 18))
                 .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(HC.accent.opacity(0.25), lineWidth: 1))
+        }
+    }
+}
+
+/// A message from another agent: on the other side from yours, with the name it gave.
+private struct AgentBubble: View {
+    let message: AgentMessage
+    @Environment(\.dynamicTypeSize) private var typeSize
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                Label { Text(verbatim: "From \(message.from)") } icon: { Image(systemName: "person.2").accessibilityHidden(true) }
+                    .font(HF.ui(12.5, .medium)).foregroundStyle(HC.muted)
+                    .accessibilityIdentifier("agent-message-from")
+                ChatMarkdown(text: message.text, size: 14.5)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(HC.raised, in: .rect(cornerRadius: 18))
+            Spacer(minLength: typeSize.isAccessibilitySize ? 0 : 24)
         }
     }
 }
@@ -219,15 +273,16 @@ private struct FoldRow: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10.5, weight: .bold))
                     .rotationEffect(.degrees(expanded ? 90 : 0))
-                Text(durationMs.map { "Worked for \(ToolStyle.duration(ms: $0))" } ?? "Worked")
-                    .font(HF.ui(13, .medium))
-                Text("· \(count) step\(count == 1 ? "" : "s")").font(HF.ui(13))
+                let worked = Text(durationMs.map { "Worked for \(ToolStyle.duration(ms: $0))" } ?? "Worked").font(HF.ui(13, .medium))
+                Text("\(worked) · \(count) step\(count == 1 ? "" : "s")").font(HF.ui(13)).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
             }
             .foregroundStyle(HC.dim)
+            .frame(minHeight: 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .padding(.vertical, -10)        // 44 pt to touch, in the gaps around it
         .accessibilityHint(expanded ? "Hides the steps" : "Shows the steps")
     }
 }
@@ -260,12 +315,12 @@ private struct ToolGroup: View {
 
     var body: some View {
         let shown = showAll || calls.count <= visible + 1 ? calls[...] : calls.suffix(visible)
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 0) {
             if shown.count < calls.count {
                 Button { withAnimation(.smooth(duration: 0.2)) { showAll = true } } label: {
                     Text("\(calls.count - shown.count) earlier step\(calls.count - shown.count == 1 ? "" : "s")")
                         .font(HF.ui(12.5)).foregroundStyle(HC.dim)
-                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
             }
@@ -278,6 +333,7 @@ private struct ToolRow: View {
     let call: ToolCall
     let running: Bool
     @State private var open = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -287,20 +343,24 @@ private struct ToolRow: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(HC.muted)
                         .frame(width: 18)
-                    Text(ToolStyle.title(call.name))
-                        .font(HF.ui(13.5, .semibold)).foregroundStyle(HC.fg)
-                        .lineLimit(1).layoutPriority(1)
-                    Text(call.summary)
-                        .font(HF.ui(13)).foregroundStyle(HC.muted)
-                        .lineLimit(1).truncationMode(.middle)
+                    SideBySide(spacing: typeSize.isAccessibilitySize ? 2 : 8) {
+                        Text(ToolStyle.title(call.name))
+                            .font(HF.ui(13.5, .semibold)).foregroundStyle(HC.fg)
+                            .lineLimit(open ? nil : 1).layoutPriority(1)
+                        Text(call.summary)
+                            .font(HF.ui(13)).foregroundStyle(HC.muted)
+                            .lineLimit(open ? nil : 1).truncationMode(.middle)
+                    }
+                    .multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
                     status
                 }
-                .frame(minHeight: 28)
+                .frame(minHeight: 44)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(ToolStyle.title(call.name)), \(call.summary)\(call.isError ? ", failed" : "")")
+            .accessibilityHint(open ? "Hides the details" : "Shows the details")
             if open {
                 if !call.detail.isEmpty { code(call.detail) }
                 if let out = call.output, !out.isEmpty { code(out, error: call.isError) }
@@ -487,10 +547,19 @@ struct ChatMarkdown: View {
 /// The rules live in HerdrKit's `AnswerCard`; this draws it and runs the reads.
 private struct BlockedCard: View {
     let address: String
+    /// The height the card shares with the chat and the composer.
+    let room: CGFloat
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// Large text or a phone on its side: the whole card scrolls, instead of its parts.
+    private var tight: Bool { typeSize.isAccessibilitySize || room < 420 }
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("agentViewMode") private var mode = "chat"
-    @State private var state = AnswerCard()
+    @State private var state = AnswerCard(waitsToBeShown: true)
+    /// How much of each option shows, by its key. Only read by a tap, so scrolling draws nothing again.
+    @State private var reach = Reaches()
+    private struct Reach: Equatable { var inView: Bool, next: Double? }
+    private final class Reaches { var of: [String: Reach] = [:] }
     /// Always with the store's current key call, which outlives this view.
     private var card: AnswerCard {
         get { var c = state; c.keyCall = store.keyCall(for: address); return c }
@@ -500,12 +569,43 @@ private struct BlockedCard: View {
     private struct WatchKey: Equatable { var address: String; var connected: Bool; var active: Bool }
 
     var body: some View {
+        let waiting = AgentSend.isWaitingOnChoice(store.terminals[address]?.statusWord)
+        let showing = card.showing
+        ScrollViewReader { scroller in
+            // Leaves room for the card's own edges, "More below" (higher in large text) and the composer.
+            let rest: CGFloat = typeSize.isAccessibilitySize ? 180 : 160
+            CappedScroll(maxHeight: tight ? max(120, min(room * 0.62, room - rest)) : nil, name: "card") {
+                parts(scroller).onAppear { card.questionShown(showing) }
+            }
+            // A new question starts at its top, never scrolled down to its options.
+            .id(showing)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular.tint(HC.blocked.opacity(0.12)), in: .rect(cornerRadius: 22))
+        // Read as one group, top to bottom: question, details, options, the way to the terminal.
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Question")
+        .task(id: WatchKey(address: address, connected: store.phase == .connected, active: scenePhase == .active)) {
+            card.restart()
+            guard store.phase == .connected, scenePhase == .active else { return }
+            await watch()
+        }
+        .task(id: card.nextChange) {
+            guard let due = card.nextChange else { return }
+            try? await Task.sleep(for: .seconds(max(0, due - card.now) + 0.02))
+            if !Task.isCancelled { card.refresh() }
+        }
+        .onChange(of: waiting) { _, w in if !w { card.stoppedWaiting() } }
+    }
+
+    private func parts(_ scroller: ScrollViewProxy) -> some View {
         let rec = store.terminals[address]
         let waiting = AgentSend.isWaitingOnChoice(rec?.statusWord)
         let asked = waiting ? card.dialog : nil
         // The agent's own words only when the screen says nothing: they can lag behind it.
         let about = asked?.detail ?? AgentDialog.visible(rec?.statusMessage ?? "")
-        VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 10) {
             iconLabel(asked.flatMap { $0.question.isEmpty ? nil : $0.question } ?? "\(store.displayName(of: address)) needs you",
                       "hand.raised.fill")
                 .font(HF.ui(14.5, .semibold))
@@ -521,9 +621,9 @@ private struct BlockedCard: View {
             if !about.isEmpty { detail(about).id(asked) }
             let choices = waiting ? card.choices : []
             if let asked, !choices.isEmpty {
-                CappedScroll(maxHeight: 300, name: "options") {
+                CappedScroll(maxHeight: tight ? nil : 300, name: "options") {
                     VStack(spacing: 8) {
-                        ForEach(choices, id: \.key) { option($0, in: asked) }
+                        ForEach(choices, id: \.key) { option($0, in: asked, scroller) }
                     }
                 }
                 .id(asked)
@@ -542,20 +642,7 @@ private struct BlockedCard: View {
                 terminalLink("To answer in words (“\(other.label)”), use Terminal.")
             }
         }
-        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular.tint(HC.blocked.opacity(0.12)), in: .rect(cornerRadius: 22))
-        .task(id: WatchKey(address: address, connected: store.phase == .connected, active: scenePhase == .active)) {
-            card.restart()
-            guard store.phase == .connected, scenePhase == .active else { return }
-            await watch()
-        }
-        .task(id: card.nextChange) {
-            guard let due = card.nextChange else { return }
-            try? await Task.sleep(for: .seconds(max(0, due - card.now) + 0.02))
-            if !Task.isCancelled { card.refresh() }
-        }
-        .onChange(of: waiting) { _, w in if !w { card.stoppedWaiting() } }
     }
 
     private static func text(_ n: AnswerCard.Note) -> String {
@@ -576,18 +663,19 @@ private struct BlockedCard: View {
     }
 
     private func terminalLink(_ why: String) -> some View {
-        HStack(spacing: 10) {
+        SideBySide {
             Text(why).font(HF.ui(13)).foregroundStyle(HC.muted).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            Button("Open Terminal") { withAnimation(.smooth(duration: 0.25)) { mode = "terminal" } }
-                .font(HF.ui(13, .semibold)).foregroundStyle(HC.accent)
-                .buttonStyle(.plain).fixedSize()
-                .frame(minHeight: 32).contentShape(.rect)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { withAnimation(.smooth(duration: 0.25)) { mode = "terminal" } } label: {
+                Text("Open Terminal").font(HF.ui(13, .semibold)).foregroundStyle(HC.accent)
+                    .fixedSize().frame(minHeight: 44).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
         }
     }
 
     private func detail(_ s: String) -> some View {
-        CappedScroll(maxHeight: 150, name: "detail") {
+        CappedScroll(maxHeight: tight ? nil : 150, name: "detail") {
             Text(s)
                 .font(HF.mono(12))
                 .foregroundStyle(HC.muted)
@@ -600,10 +688,24 @@ private struct BlockedCard: View {
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(HC.border, lineWidth: 1))
     }
 
-    private func option(_ o: AgentDialog.Option, in shown: AgentDialog) -> some View {
-        Button { choose(o.key, in: shown) } label: {
+    private func option(_ o: AgentDialog.Option, in shown: AgentDialog, _ scroller: ScrollViewProxy) -> some View {
+        Button {
+            let r = reach.of[o.key]
+            if r?.inView == true { choose(o.key, in: shown); return }
+            // A thumb on the sliver above "More below" must not approve anything: show it first.
+            card.optionsMoved()
+            // VoiceOver has read all of it, so it goes straight to the end of a tall one.
+            let spoken = UIAccessibility.isVoiceOverRunning
+            let stop = r?.next.map { UnitPoint(x: 0.5, y: spoken ? 1 : $0) }
+            withAnimation(.smooth(duration: 0.25)) { scroller.scrollTo(o.key, anchor: stop) }
+            if spoken {
+                var say = AttributedString("Now in view. Double-tap again to answer.")
+                say.accessibilitySpeechAnnouncementPriority = .high     // over "dimmed", which it is for a second
+                AccessibilityNotification.Announcement(say).post()
+            }
+        } label: {
             HStack(spacing: 10) {
-                Text(o.key).font(HF.mono(13, .semibold)).foregroundStyle(HC.dim).frame(width: 16)
+                Text(o.key).font(HF.mono(13, .semibold)).foregroundStyle(HC.dim).frame(minWidth: 16)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(o.label).font(HF.ui(14.5)).foregroundStyle(HC.fg)
                     if !o.detail.isEmpty { Text(o.detail).font(HF.ui(12.5)).foregroundStyle(HC.muted) }
@@ -616,10 +718,17 @@ private struct BlockedCard: View {
             .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44)
             .contentShape(.rect(cornerRadius: 12))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(UnfadedButton())       // the chosen one stays readable while it's sent
         .background(HC.raised, in: .rect(cornerRadius: 12))
         .opacity(card.canAnswer || card.pendingKey == o.key ? 1 : 0.5)
         .disabled(!card.canAnswer)
+        .onGeometryChange(for: Reach.self) { g in
+            // Without a scroll view around it, nothing cuts it off.
+            guard let part = g.bounds(of: .scrollView) else { return Reach(inView: true, next: nil) }
+            let option = 0...Double(g.size.height), visible = Double(part.minY)...Double(part.maxY)
+            return Reach(inView: AnswerCard.inView(option: option, visible: visible), next: AnswerCard.nextStop(option: option, visible: visible))
+        } action: { reach.of[o.key] = $0 }
+        .accessibilityLabel("\(o.key), \(o.label)\(o.detail.isEmpty ? "" : ", \(o.detail)")")
         .accessibilityIdentifier("dialog-option-\(o.key)")
     }
 
@@ -654,16 +763,22 @@ private struct BlockedCard: View {
 
 /// As tall as its content up to `maxHeight`; past that it scrolls, with a line
 /// under it that says "More below" for as long as anything is hidden there.
+/// Without a `maxHeight` it's just the content.
 private struct CappedScroll<Content: View>: View {
-    let maxHeight: CGFloat
+    let maxHeight: CGFloat?
     let name: String
     @ViewBuilder let content: Content
     private struct Fit: Equatable { var scrolls = false; var more = false }
     @State private var fit = Fit()
 
     var body: some View {
+        if let maxHeight { scroll(maxHeight) } else { content }
+    }
+
+    private func scroll(_ maxHeight: CGFloat) -> some View {
         VStack(spacing: 0) {
             ScrollView(.vertical) { content }
+                .defaultScrollAnchor(.top)
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollIndicatorsFlash(onAppear: true)
                 .onScrollGeometryChange(for: Fit.self) { g in
@@ -698,6 +813,7 @@ private struct ChatComposer: View {
 
     var body: some View {
         let draft = store.draft(for: address), sending = store.isSendingDraft(for: address)
+        let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(spacing: 6) {
             if waiting {
                 Text("Answer the question before sending a message.")
@@ -729,15 +845,15 @@ private struct ChatComposer: View {
                         Button(action: send) {
                             Group {
                                 if sending { ProgressView().tint(HC.accentFg) }
-                                else { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)) }
+                                else { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).opacity(empty ? 0.55 : 1) }
                             }
                             .frame(width: 46, height: 46)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(UnfadedButton())       // the spinner stays visible
                         .foregroundStyle(HC.accentFg)
                         .contentShape(.circle)
                         .glassEffect(.regular.tint(HC.accent.opacity(waiting ? 0.25 : 1)).interactive(), in: .circle)
-                        .disabled(waiting || sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(waiting || sending || empty)
                         .opacity(waiting ? 0.4 : 1)
                         .accessibilityLabel("Send")
                     }

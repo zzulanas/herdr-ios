@@ -17,29 +17,32 @@ struct SettingsView: View {
             Form {
                 Section("Machines") {
                     ForEach(store.machines) { m in
-                        HStack(spacing: 12) {
-                            Image(systemName: "server.rack").foregroundStyle(HC.muted).frame(width: 22)
+                        Button { editing = m } label: { HStack(spacing: 12) {
+                            Image(systemName: "server.rack").font(.system(size: 17)).foregroundStyle(HC.muted).frame(width: 22).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(m.label).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg)
                                 Text(verbatim: m.places).font(HF.mono(11.5)).foregroundStyle(HC.dim)
                             }
                             Spacer()
                             if m.id == store.activeMachine?.id { ConnectionDot(phase: store.phase) }
-                        }
-                        .contentShape(.rect)
-                        .onTapGesture { editing = m }
+                        }.contentShape(.rect) }
+                        .accessibilityHint("Edits the machine")
                         .swipeActions {
                             // Without the role when it asks first: that one takes the row away at once.
                             let asks = store.pushesOutlive(m)
                             Button("Remove", role: asks ? nil : .destructive) { if asks { confirmRemove = m } else { store.removeMachine(m.id) } }
-                                .tint(.red)
+                                .tint(HC.blockedUnderWhite)
                             if m.id != store.activeMachine?.id || store.phase != .connected {
-                                Button("Connect") { store.connect(to: m) }.tint(HC.accent)
+                                Button("Connect") { store.connect(to: m) }.tint(HC.accentUnderWhite)
                             }
                         }
                     }
                     Button { editing = MachineConfig(label: "", host: "", user: "") } label: {
-                        Label("Add machine", systemImage: "plus")
+                        // Not a Label: at the largest text that wraps under its icon.
+                        HStack(spacing: 12) {
+                            Image(systemName: "plus").font(.system(size: 17)).frame(width: 22).accessibilityHidden(true)
+                            Text("Add machine")
+                        }
                     }
                     if store.phase == .connected {
                         Button("Disconnect", role: .destructive) { store.disconnect() }
@@ -49,7 +52,7 @@ struct SettingsView: View {
                     if let m = store.activeMachine, let fp = store.hostKeyFingerprint(m) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Host key").font(HF.ui(13, .medium)).foregroundStyle(HC.muted)
-                            Text(fp).font(HF.mono(11)).foregroundStyle(HC.fg).textSelection(.enabled).lineLimit(2)
+                            Text(fp).font(HF.mono(11)).foregroundStyle(HC.fg).textSelection(.enabled)
                         }
                         ForEach(store.connectionLog.otherKeys(of: m.id), id: \.self) { host in
                             Text("\(host) showed another host key. No login was sent there, but someone may be intercepting connections to it.")
@@ -76,9 +79,8 @@ struct SettingsView: View {
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         Stepper(value: $fontSize, in: 9...20, step: 1) {
-                            HStack {
-                                Text("Terminal text")
-                                Spacer()
+                            SideBySide(spacing: 4) {
+                                Text("Terminal text").frame(maxWidth: .infinity, alignment: .leading)
                                 Text("\(Int(fontSize)) pt").foregroundStyle(HC.muted).monospacedDigit()
                             }
                         }
@@ -112,7 +114,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() }.herdrProminent() }
             }
             .alert("Remove \(confirmRemove?.label ?? "")?", isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
                    presenting: confirmRemove) { m in

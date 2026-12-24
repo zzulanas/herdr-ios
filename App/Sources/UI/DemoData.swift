@@ -106,6 +106,13 @@ extension AppStore {
             ]),
             SpaceRef(id: hm, name: "", folder: "", tabs: []),
         ]
+        // HERDR_DEMO_TWINS=1: spaces that share a name, in another folder and in the same one.
+        if ProcessInfo.processInfo.environment["HERDR_DEMO_TWINS"] == "1" {
+            func twin(_ n: Int, _ folder: String, _ tab: String) -> SpaceRef {
+                SpaceRef(id: "sptwin\(n)", name: "webapp", folder: folder, tabs: [TabRef(id: "tbtwin\(n)", name: tab, panes: [])])
+            }
+            spaces += [twin(1, "/home/dev/archive/webapp", "Old charts"), twin(2, "/home/dev/clients/webapp", "Checkout"), twin(3, "/home/dev/clients/webapp", "Search")]
+        }
         hello = HelloInfo(coreID: "c0ffee42deadbeef", coreName: "my-box", version: "0.1.14", methods: [])
         home = "/home/dev"
         if machines.isEmpty { machines = [MachineConfig(label: "my-box", host: "my-box.local", user: "dev")] }
@@ -223,14 +230,15 @@ extension AppStore {
     /// Demo send: Chat shows the prompt, the agent works for a few seconds, then answers.
     /// Lets the composer → turns → reply path run in the simulator without a box.
     func demoSend(_ address: String, text: String) async throws {
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(text.contains("slow-send") ? 6000 : 300))
         if text.contains("fail-send") { throw DemoError() }
         let now = Date()
         ChatModel.demoPost(address, [.user(text, now)])
         setDemoStatus(address, "working")
-        if text.contains("edit-machine"), let m = activeMachine {   // as if its port was edited, and then edited back
+        if text.contains("edit-machine"), let m = activeMachine {   // as if all its addresses were edited, and then edited back
             var other = m
-            other.port += 1
+            other.host = "edited-box.local"
+            other.otherAddresses = []
             saveMachine(other, password: nil)
             saveMachine(m, password: nil)
         }
@@ -253,19 +261,24 @@ extension AppStore {
 
     /// The blocked agent's screen. HERDR_DEBUG_DIALOG picks what it shows: "question" (options
     /// with descriptions), "long" (a 15-line command), "checklist" (several choices, so no buttons), "unreadable" (no dialog the app can parse), "changes" (a different
-    /// request replaces it just before the first tap is answered); default: approve a command.
+    /// request replaces it just before the first tap is answered), "replaced" (the same, by itself
+    /// after 25 s); default: approve a command.
     func demoRead(_ address: String) -> String {
         guard terminals[address]?.statusWord == "blocked" else { return "❯ \n" }
         switch ProcessInfo.processInfo.environment["HERDR_DEBUG_DIALOG"] {
         case "question": return DemoData.questionDialog
         case "long": return DemoData.commandDialog(DemoData.longCommand)
         case "checklist": return DemoData.checklistDialog
+        case "replaced":
+            Self.demoFirstRead = Self.demoFirstRead ?? .now
+            return DemoData.commandDialog(Date.now.timeIntervalSince(Self.demoFirstRead!) > 25 ? DemoData.secondCommand : DemoData.firstCommand)
         case "unreadable": return "Some screen the app can't read\n"
         default: return DemoData.commandDialog(Self.demoChanged ? DemoData.secondCommand : DemoData.firstCommand)
         }
     }
 
     private static var demoChanged = false
+    private static var demoFirstRead: Date?
     /// Called between a tap on the card and the check before sending, as if someone answered at the desk.
     func demoBeforeAnswer() {
         if ProcessInfo.processInfo.environment["HERDR_DEBUG_DIALOG"] == "changes" { Self.demoChanged = true }

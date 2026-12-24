@@ -516,11 +516,11 @@ final class ReviewTests: XCTestCase {
         XCTAssertTrue(text(app, expected).waitForExistence(timeout: 10), "\(expected) isn't shown", line: line)
         sleep(1)
         saveShot(app, "large-answer-\(shot)", in: self)
-        let window = app.windows.firstMatch.frame, bar = app.navigationBars.firstMatch.frame
+        let status = app.scrollViews["review-status"].frame, bar = app.navigationBars.firstMatch.frame
         for s in [expected] + also {
             let part = text(app, s).frame
             XCTAssertGreaterThan(part.minY, bar.maxY, "\(s) runs off the top", line: line)
-            XCTAssertLessThan(part.maxY, window.maxY, "\(s) runs off the bottom", line: line)
+            XCTAssertLessThan(part.maxY, status.maxY + 1, "\(s) runs off the bottom", line: line)
             if also.contains(s) { XCTAssertGreaterThan(part.height, CGFloat(lines) * 30, "\(s) was squeezed", line: line) }
         }
         if let button { XCTAssertTrue(app.buttons[button].isHittable, "\(button) can't be tapped", line: line) }

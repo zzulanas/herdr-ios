@@ -138,9 +138,8 @@ final class ChatModel {
         let t = e["t"].string ?? ""
         let ts = e["ts"].string.flatMap { iso.date(from: $0) }
         switch e["k"].string {
-        case "user": return .user(t, ts)
+        case "user": return .user(t, ts, cut: e["cut"].bool ?? false)
         case "note": return .note(t)
-        case "cmd": return .command(t)
         case "compact": return .compact
         case "text": return .text(t)
         case "tool": return .tool(id: e["id"].string ?? "", name: e["name"].string ?? "Tool",
@@ -237,6 +236,11 @@ extension ChatModel {
             .result(id: "e", isError: false, output: "Updated"),
             .tool(id: "f", name: "Bash", summary: "Type-check the project", detail: "npx tsc --noEmit", at: nil),
         ]
+        // HERDR_DEMO_AGENT_MESSAGE=1: the latest prompt came from another agent.
+        if ProcessInfo.processInfo.environment["HERDR_DEMO_AGENT_MESSAGE"] == "1" {
+            entries += [.user("<pasted_content id=\"ab12\">\n<hc from=\"t30 docs\">\nThe **time slider** page is written. Which name should it use: `range` or `period`?\n</hc>\n</pasted_content id=\"ab12\">\nWhatever the URL says.", now.addingTimeInterval(-40)),
+                        .text("`range`, as in the URL.")]
+        }
         rebuild()
         phase = .ready
         demoObserver = NotificationCenter.default.addObserver(forName: Self.demoNote, object: nil, queue: .main) { [weak self] n in

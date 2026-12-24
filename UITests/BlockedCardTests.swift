@@ -16,7 +16,7 @@ final class BlockedCardTests: XCTestCase {
     }
 
     private func launch(dialog: String? = nil, draft: String? = nil, appearance: String = "dark", mode: String? = "chat",
-                        open: String = "t15", env: [String: String] = [:]) {
+                        open: String = "t15", env: [String: String] = [:], args: [String] = []) {
         remembers = mode == nil
         app = XCUIApplication()
         app.launchEnvironment["HERDR_DEMO"] = "1"
@@ -26,6 +26,7 @@ final class BlockedCardTests: XCTestCase {
         if let draft { app.launchEnvironment["HERDR_DEBUG_DRAFT"] = draft }
         app.launchArguments += ["-appearance", appearance]
         if let mode { app.launchArguments += ["-agentViewMode", mode] }
+        app.launchArguments += args
         app.launch()
         allowNotifications()
     }
@@ -267,6 +268,23 @@ final class BlockedCardTests: XCTestCase {
         XCTAssertEqual(sentCount, 1)
     }
 
+    /// The options are drawn by the app's own button style, so this taps where they are, whatever they say.
+    private func checkDisabledOptions(_ appearance: String) {
+        launch(appearance: appearance, env: ["HERDR_DEBUG_KEY_DELAY": "12"])
+        XCTAssertTrue(option(1).waitForExistence(timeout: 20), "no options")
+        answer(1)
+        XCTAssertFalse(option(3).isEnabled, "a second answer is offered")
+        shot("option-waiting-\(appearance)")
+        for n in [3, 1] { option(n).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        XCTAssertFalse(option(3).isEnabled)
+        XCTAssertEqual(sentCount, 0, "the call ended too early for this test to mean anything")
+        XCTAssertTrue(sentKeys.waitForExistence(timeout: 30), "the answer was lost")
+        sleep(14)       // a second key would take as long as the first
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'keys: '")).allElementsBoundByIndex.map(\.label), ["keys: 1"])
+    }
+    func testDisabledOptionsTakeNoTapDark() { checkDisabledOptions("dark") }
+    func testDisabledOptionsTakeNoTapLight() { checkDisabledOptions("light") }
+
     func testAnswerThatDoesNotShowSaysSo() {
         launch(env: ["HERDR_DEBUG_KEY_IGNORED": "1"])
         XCTAssertTrue(option(1).waitForExistence(timeout: 20), "no options")
@@ -296,9 +314,11 @@ final class BlockedCardTests: XCTestCase {
         shot("terminal-box-blocked-dark")
     }
 
-    /// The same address on an edited machine may be another agent, so the text goes.
+    /// The same address on an edited machine may be another agent, so the text goes. With a machine of
+    /// its own: one that another test left, with two addresses, stayed the same place after the edit.
     func testEditingTheMachineClearsItsDrafts() {
-        launch(mode: nil, open: "t18")
+        let machine = #"[{"id":"00000000-0000-0000-0000-00000000D3A1","label":"my-box","host":"my-box.local","port":22,"user":"dev","usePassword":false}]"#
+        launch(mode: nil, open: "t18", args: ["-machines", "<" + machine.utf8.map { String(format: "%02x", $0) }.joined() + ">"])
         let chat = app.buttons["Chat"].firstMatch
         XCTAssertTrue(chat.waitForExistence(timeout: 20))
         tapSteady(chat)

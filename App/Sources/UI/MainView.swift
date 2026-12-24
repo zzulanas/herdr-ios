@@ -153,7 +153,7 @@ private struct EmptyDetail: View {
         VStack(spacing: 14) {
             Image("HerdrMark").resizable().frame(width: 52, height: 52).clipShape(.rect(cornerRadius: 12)).opacity(0.9)
             Text("Pick an agent or a space").font(HF.ui(17, .medium)).foregroundStyle(HC.muted)
-            Button { nav.showNewAgent = true } label: { Label("New agent", systemImage: "plus") }
+            Button { nav.showNewAgent = true } label: { Label("New agent", systemImage: "plus").touchLabel() }
                 .buttonStyle(.glass)
                 .font(HF.ui(15, .medium))
         }
@@ -175,7 +175,6 @@ struct HomeView: View {
         ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ConnectionBanner()
                 if model.isEmpty {
                     EmptyHome()
                 }
@@ -232,7 +231,13 @@ struct HomeView: View {
                     .accessibilityLabel("Settings")
             }
         }
-        .safeAreaInset(edge: .bottom) { HomeBottomBar(model: model) }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 8) {
+                ConnectionBanner().padding(.horizontal, 16).frame(maxWidth: 560)
+                HomeBottomBar(model: model)
+            }
+            .animation(.smooth(duration: 0.25), value: store.phase)
+        }
     }
 }
 
@@ -244,6 +249,8 @@ struct HomeModel {
     struct SpaceItem: Identifiable, Hashable {
         var id: String; var name: String; var colorKey: String; var tabs: Int; var agents: Int
         var attention: Attention; var folder: String; var program: String?
+        /// Set when another space has the same name and folder.
+        var apart: String?
     }
 
     var sections: [Section] = []
@@ -271,13 +278,15 @@ struct HomeModel {
         }
         var agentsBySpace: [String: Int] = [:]
         for r in rows { if let s = r.spaceID { agentsBySpace[s, default: 0] += 1 } }
+        let apart = store.spacesToldApart()
         spaces = store.spaces.map { s in
             let name = store.spaceName(s)
             let firstTerminal = s.tabs.lazy.flatMap(\.panes).compactMap(\.terminal).first
             return SpaceItem(id: s.id, name: name.isEmpty ? "~" : name, colorKey: SpaceBadge.colorKey(for: s.id),
                              tabs: s.tabs.count, agents: agentsBySpace[s.id] ?? 0,
                              attention: store.attention(ofSpace: s.id),
-                             folder: store.tildePath(s.folder), program: firstTerminal.flatMap { store.programKey(of: $0) })
+                             folder: store.tildePath(s.folder), program: firstTerminal.flatMap { store.programKey(of: $0) },
+                             apart: apart[s.id])
         }
         others = store.otherTerminals()
     }
@@ -298,22 +307,25 @@ struct RowButtonStyle: ButtonStyle {
 
 struct SpaceRowView: View {
     var item: HomeModel.SpaceItem
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
+        let lines = typeSize.isAccessibilitySize ? nil : 1
         HStack(spacing: 12) {
             SpaceBadge(name: item.name, colorKey: item.colorKey)
             VStack(alignment: .leading, spacing: 1) {
-                Text(item.name).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg).lineLimit(1)
-                Text(subtitle).font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.dim).lineLimit(1)
+                Text(item.name).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg).lineLimit(lines)
+                Text(subtitle).font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.dim).lineLimit(lines).truncationMode(.middle)
             }
             Spacer(minLength: 6)
             StatusMark(attention: item.attention, compact: true)
-            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(HC.dim)
+            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(HC.dim).accessibilityHidden(true)
         }
+        .padding(.vertical, 6)
         .frame(minHeight: 52)
         .contentShape(.rect)
     }
     private var subtitle: String {
-        var parts: [String] = []
+        var parts = item.apart.map { [$0] } ?? []
         if !item.folder.isEmpty, item.folder != item.name { parts.append(item.folder) }
         if item.tabs > 0 { parts.append(item.tabs == 1 ? "1 tab" : "\(item.tabs) tabs") }
         if item.agents > 0 { parts.append(item.agents == 1 ? "1 agent" : "\(item.agents) agents") }
@@ -325,16 +337,20 @@ struct SpaceRowView: View {
 struct TerminalRowView: View {
     @Environment(AppStore.self) private var store
     var record: TerminalRecord
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
+        let large = typeSize.isAccessibilitySize, address = Text(record.address).font(HF.mono(11)).foregroundStyle(HC.dim)
         HStack(spacing: 10) {
             ProgramIcon(program: store.programKey(of: record.address), size: 18)
             VStack(alignment: .leading, spacing: 1) {
-                Text(store.displayName(of: record.address)).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg).lineLimit(1)
-                Text(store.tildePath(record.cwd, on: record.address)).font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.dim).lineLimit(1)
+                Text(store.displayName(of: record.address)).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg).lineLimit(large ? nil : 1)
+                Text(store.tildePath(record.cwd, on: record.address)).font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.dim).lineLimit(large ? nil : 1)
+                if large { address }
             }
             Spacer(minLength: 6)
-            Text(record.address).font(HF.mono(11)).foregroundStyle(HC.dim)
+            if !large { address }
         }
+        .padding(.vertical, 6)
         .frame(minHeight: 50)
         .contentShape(.rect)
     }
@@ -358,7 +374,7 @@ private struct EmptyHome: View {
             Text(store.phase == .connected ? "No agents running" : "Waiting for \(store.machineTitle)")
                 .font(HF.ui(16, .medium)).foregroundStyle(HC.muted)
             if store.phase == .connected {
-                Button { nav.showNewAgent = true } label: { Label("Start an agent", systemImage: "plus") }
+                Button { nav.showNewAgent = true } label: { Label("Start an agent", systemImage: "plus").touchLabel() }
                     .buttonStyle(.glass).font(HF.ui(15, .medium))
             }
         }
@@ -367,9 +383,12 @@ private struct EmptyHome: View {
     }
 }
 
-/// Shown above the lists while the connection isn't live.
+/// Shown while the connection isn't live, over the end of the list: above it, coming and going
+/// moved the rows under your finger.
 struct ConnectionBanner: View {
     @Environment(AppStore.self) private var store
+    /// A tap shows a long message in full.
+    @State private var whole = false
     var body: some View {
         switch store.phase {
         case .connected:
@@ -382,7 +401,6 @@ struct ConnectionBanner: View {
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             .herdrCard()
-            .padding(.top, 8)
         case .failed(let msg):
             failed(msg)
         case .idle:
@@ -391,15 +409,17 @@ struct ConnectionBanner: View {
     }
 
     private func failed(_ msg: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "bolt.horizontal.circle").foregroundStyle(HC.blocked)
-            Text(msg).font(HF.ui(14, .medium)).foregroundStyle(HC.fg).lineLimit(5)
-            Spacer()
-            Button("Retry") { store.reconnect() }.buttonStyle(.glass).font(HF.ui(14, .semibold))
+        SideBySide {
+            HStack(spacing: 10) {
+                Image(systemName: "bolt.horizontal.circle").foregroundStyle(HC.blocked).accessibilityHidden(true)
+                Text(msg).font(HF.ui(14, .medium)).foregroundStyle(HC.fg).lineLimit(whole ? nil : 6)
+                    .onTapGesture { whole.toggle() }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button { store.reconnect() } label: { Text("Retry").touchLabel() }.buttonStyle(.glass).font(HF.ui(14, .semibold))
         }
         .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 8)
         .herdrCard()
-        .padding(.top, 8)
     }
 }
 

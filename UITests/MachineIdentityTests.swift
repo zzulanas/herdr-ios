@@ -286,10 +286,13 @@ final class MachineIdentityTests: XCTestCase {
         shot("notifier-version-unknown")
     }
 
+    /// The machine's row in Settings is one button.
+    private var otherBoxRow: XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'other-box'")).firstMatch }
+
     /// Another core answers at other-box's address, and the old one still has this phone's token.
     func testAnotherBoxAtTheSameAddressSaysTheOldOnesPushesGoOn() {
         openSettings(["HERDR_DEBUG_OTHER_BOX": "replaced"])
-        app.staticTexts["other-box"].swipeLeft()
+        otherBoxRow.swipeLeft()
         app.buttons["Connect"].tap()
         app.navigationBars.buttons["Done"].tap()
         XCTAssertTrue(text("If other-box was a different machine before, that one keeps sending notifications").waitForExistence(timeout: 8), "it didn't say")
@@ -299,7 +302,7 @@ final class MachineIdentityTests: XCTestCase {
     /// other-box has this phone's token and isn't connected, so removing it can't stop its pushes.
     func testRemovingAMachineSaysItsPushesGoOn() {
         openSettings([:])
-        let row = app.staticTexts["other-box"]
+        let row = otherBoxRow
         row.swipeLeft()
         app.buttons["Remove"].tap()
         XCTAssertTrue(app.alerts["Remove other-box?"].waitForExistence(timeout: 5), "it didn't say")

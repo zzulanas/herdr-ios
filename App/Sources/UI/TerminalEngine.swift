@@ -517,6 +517,7 @@ final class TerminalViewport: UIScrollView, UIScrollViewDelegate {
         let f = HF.terminalFonts(size: fontSize)
         term.setFonts(normal: f.normal, bold: f.bold, italic: f.italic, boldItalic: f.boldItalic)
         term.inputAccessoryView = nil
+        term.accessibilityLabel = "Terminal"      // SwiftTerm reads out its lines
         term.optionAsMetaKey = true
         term.allowMouseReporting = true
         term.keyboardAppearance = .default
@@ -606,6 +607,9 @@ final class TerminalViewport: UIScrollView, UIScrollViewDelegate {
         let y = CGFloat(buf.y) * cell.height * zoomScale
         let r = CGRect(x: x - 40, y: y - cell.height * 2, width: 80, height: cell.height * 4 * zoomScale)
         scrollRectToVisible(r.intersection(CGRect(origin: .zero, size: contentSize)), animated: false)
+        // Start at a whole row, so the top one isn't cut in half.
+        let row = cell.height * zoomScale, end = max(0, contentSize.height - bounds.height)
+        if row > 0, contentOffset.y > 0 { contentOffset.y = min((contentOffset.y / row - 0.05).rounded(.up) * row, end) }
     }
 
     private func centerContent() {

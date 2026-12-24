@@ -79,9 +79,9 @@ private struct ReviewRow: View {
             if !typeSize.isAccessibilitySize { thumbnail }
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.title).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg)
-                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 Text(subtitle).font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.muted)
-                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             }
             Spacer(minLength: 6)
             Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(HC.dim)
@@ -126,14 +126,16 @@ struct ReviewList: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ConnectionBanner()
-                content
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 24)
+            LazyVStack(alignment: .leading, spacing: 0) { content }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
         }
         .background(HC.canvas)
+        // As on Home: below the list, so it doesn't move the rows under a finger.
+        .safeAreaInset(edge: .bottom) {
+            ConnectionBanner().padding(.horizontal, 16).frame(maxWidth: 560)
+                .animation(.smooth(duration: 0.25), value: store.phase)
+        }
         .refreshable { await store.refresh() }
         .navigationTitle("Reviews")
         .navigationBarTitleDisplayMode(.inline)
@@ -220,7 +222,7 @@ struct ReviewMessage: View {
             Text(title).font(HF.ui(17, .medium)).foregroundStyle(HC.fg)
             if let text { Text(text).font(HF.ui(14.5)).foregroundStyle(HC.muted) }
             if let action {
-                Button(action.title, action: action.run).buttonStyle(.glass).font(HF.ui(15, .medium))
+                Button(action: action.run) { Text(action.title).touchLabel() }.buttonStyle(.glass).font(HF.ui(15, .medium))
             }
         }
         .multilineTextAlignment(.center)
@@ -244,8 +246,11 @@ struct ReviewNote: View {
                 Text(text).font(HF.ui(14, .medium)).foregroundStyle(HC.fg)
                 if let detail { Text(detail).font(HF.ui(12.5, relativeTo: .caption)).foregroundStyle(HC.muted) }
                 if let retry {
-                    Button("Try again", action: retry).font(HF.ui(14, .semibold)).foregroundStyle(HC.accent)
-                        .frame(minHeight: 44).contentShape(.rect).buttonStyle(.plain)
+                    Button(action: retry) {
+                        Text("Try again").font(HF.ui(14, .semibold)).foregroundStyle(HC.accent)
+                            .frame(minHeight: 44).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)

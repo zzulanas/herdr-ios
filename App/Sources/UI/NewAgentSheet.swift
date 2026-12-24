@@ -16,6 +16,7 @@ struct NewAgentSheet: View {
     @State private var error: String?
     @State private var showAllPrograms = false
     @FocusState private var focus: Field?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     enum Target: Hashable { case space(String), newFolder }
     enum Field { case folder, task }
@@ -36,6 +37,7 @@ struct NewAgentSheet: View {
                             .font(HF.ui(15.5))
                             .lineLimit(3...8)
                             .focused($focus, equals: .task)
+                            .accessibilityLabel("Task, optional")
                             .padding(14)
                             .herdrCard()
                     }
@@ -63,7 +65,7 @@ struct NewAgentSheet: View {
                         ProgressView()
                     } else {
                         Button("Start", systemImage: "arrow.up") { start() }
-                            .buttonStyle(.glassProminent)
+                            .herdrProminent()
                             .disabled(!canStart)
                     }
                 }
@@ -96,14 +98,14 @@ struct NewAgentSheet: View {
 
     private var programGrid: some View {
         VStack(spacing: 10) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 10)], spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 300 : 104), spacing: 10)], spacing: 10) {
                 ForEach(programs, id: \.key) { p in
                     let sel = p.key == program
                     Button { program = p.key } label: {
                         VStack(spacing: 8) {
                             ProgramIcon(program: p.key, size: 26)
                             Text(p.key == "shell" ? "Shell" : p.name)
-                                .font(HF.ui(13.5, .medium)).foregroundStyle(HC.fg).lineLimit(1)
+                                .font(HF.ui(13.5, .medium)).foregroundStyle(HC.fg).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                         }
                         .frame(maxWidth: .infinity, minHeight: 78)
                         .background(sel ? HC.selected : HC.background, in: .rect(cornerRadius: 12))
@@ -116,7 +118,7 @@ struct NewAgentSheet: View {
             }
             if !showAllPrograms {
                 Button { withAnimation(.smooth) { showAllPrograms = true } } label: {
-                    Label("More agents", systemImage: "chevron.down").font(HF.ui(13.5, .medium))
+                    Label("More agents", systemImage: "chevron.down").font(HF.ui(13.5, .medium)).touchLabel()
                 }
                 .buttonStyle(.glass)
                 .frame(maxWidth: .infinity)
@@ -127,7 +129,8 @@ struct NewAgentSheet: View {
     // MARK: Where
 
     private var whereSection: some View {
-        VStack(spacing: 0) {
+        let apart = store.spacesToldApart()
+        return VStack(spacing: 0) {
             ForEach(store.spaces) { s in
                 let name = store.spaceName(s)
                 Button { target = .space(s.id) } label: {
@@ -136,13 +139,14 @@ struct NewAgentSheet: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(name.isEmpty ? "~" : name).font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg)
                             let path = store.tildePath(s.folder)
-                            if path != (name.isEmpty ? "~" : name) {
-                                Text(path).font(HF.ui(12.5)).foregroundStyle(HC.dim).lineLimit(1)
+                            let more = [apart[s.id], path == (name.isEmpty ? "~" : name) || path.isEmpty ? nil : path].compactMap { $0 }
+                            if !more.isEmpty {
+                                Text(more.joined(separator: " · ")).font(HF.ui(12.5)).foregroundStyle(HC.dim).lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
                             }
                         }
                         Spacer()
                         if target == .space(s.id) {
-                            Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(HC.accent)
+                            Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(HC.accent).accessibilityHidden(true)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -150,6 +154,7 @@ struct NewAgentSheet: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(target == .space(s.id) ? .isSelected : [])
                 Rectangle().fill(HC.border).frame(height: HM.hairline).padding(.leading, 48)
             }
             Button { target = .newFolder; focus = .folder } label: {
@@ -158,7 +163,7 @@ struct NewAgentSheet: View {
                     Text("New space in a folder").font(HF.ui(15.5, .medium)).foregroundStyle(HC.fg)
                     Spacer()
                     if target == .newFolder {
-                        Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(HC.accent)
+                        Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(HC.accent).accessibilityHidden(true)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -166,12 +171,14 @@ struct NewAgentSheet: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(target == .newFolder ? .isSelected : [])
             if target == .newFolder {
                 TextField("~/projects/my-app", text: $folder)
                     .font(HF.mono(14))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($focus, equals: .folder)
+                    .accessibilityLabel("Folder")
                     .padding(12)
                     .background(HC.canvas, in: .rect(cornerRadius: 8))
                     .padding(.horizontal, 14)

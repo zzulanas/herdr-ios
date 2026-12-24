@@ -18,8 +18,8 @@ struct TerminalScreen: View {
 
     var body: some View {
         TerminalHost(controller: controller)
-            .background(Color(uiColor: .herdr("background")))
-            .ignoresSafeArea(.container, edges: .horizontal)
+            // Only the background runs under the camera cutout, not the text.
+            .background(Color(uiColor: .herdr("background")), ignoresSafeAreaEdges: .all)
             .overlay(alignment: .top) { TerminalBanner(controller: controller) }
             .safeAreaInset(edge: .bottom, spacing: 0) { TerminalBottomBar(controller: controller, address: address) }
             .background { TerminalObservers(controller: controller, address: address) }
@@ -89,6 +89,9 @@ struct TerminalTitle: View {
             }
         }
         .frame(maxWidth: 260)
+        // The bar doesn't grow: a long press shows it large, in full.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .accessibilityShowsLargeContentViewer { Text("\(store.displayName(of: address))\n\(rec.map { store.tildePath($0.cwd, on: address) } ?? "")") }
         .accessibilityElement(children: .combine)
     }
 }
@@ -116,6 +119,7 @@ private struct TerminalMenu: View {
         } label: {
             Image(systemName: "ellipsis")
         }
+        .accessibilityLabel("Terminal actions")
         .confirmationDialog("Kill \(store.displayName(of: address))?", isPresented: $confirmKill, titleVisibility: .visible) {
             Button("Kill", role: .destructive) {
                 Task {
@@ -158,13 +162,13 @@ private struct TerminalBanner: View {
                 capsule {
                     Image(systemName: "stop.circle").foregroundStyle(HC.idle)
                     Text("Ended · \(reason)")
-                    Button("Output") { controller.showHistory() }.buttonStyle(.glass).controlSize(.small)
+                    Button { controller.showHistory() } label: { Text("Output").touchLabel() }.buttonStyle(.glass)
                 }
             case .failed(let msg):
                 capsule {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(HC.blocked)
                     Text(msg).lineLimit(2)
-                    Button("Retry") { controller.retry() }.buttonStyle(.glass).controlSize(.small)
+                    Button { controller.retry() } label: { Text("Retry").touchLabel() }.buttonStyle(.glass)
                 }
             }
         }
@@ -337,6 +341,7 @@ private struct TerminalBottomBar: View {
         .foregroundStyle(tint ?? HC.fg)
         .contentShape(.circle)
         .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityShowsLargeContentViewer { Label(label, systemImage: symbol) }
         .accessibilityLabel(label)
     }
 
@@ -359,33 +364,36 @@ struct KeyBar: View {
     var body: some View {
         HStack(spacing: 6) {
             ScrollView(.horizontal) {
-                HStack(spacing: 6) {
-                    key("esc", label: "Escape") { controller.send([0x1b]) }
-                    key("tab", label: "Tab") { controller.send([0x09]) }
-                    toggle("ctrl", on: controller.ctrlLatched) { controller.ctrlLatched.toggle() }
-                    toggle("alt", on: controller.altLatched) { controller.altLatched.toggle() }
-                    symbol("arrow.left", label: "Left") { controller.arrow("D") }
-                    symbol("arrow.up", label: "Up") { controller.arrow("A") }
-                    symbol("arrow.down", label: "Down") { controller.arrow("B") }
-                    symbol("arrow.right", label: "Right") { controller.arrow("C") }
-                    key("^C", label: "Control C") { controller.send([0x03]) }
-                    key("|", label: "Pipe") { controller.send("|") }
-                    key("~", label: "Tilde") { controller.send("~") }
-                    key("/", label: "Slash") { controller.send("/") }
-                    key("-", label: "Dash") { controller.send("-") }
-                    symbol("doc.on.clipboard", label: "Paste") { controller.paste() }
+                // Its own container: in the bar's, scrolled keys are drawn over "Hide keyboard".
+                GlassEffectContainer(spacing: 0) {
+                    HStack(spacing: 6) {
+                        key("esc", label: "Escape") { controller.send([0x1b]) }
+                        key("tab", label: "Tab") { controller.send([0x09]) }
+                        toggle("ctrl", label: "Control", on: controller.ctrlLatched) { controller.ctrlLatched.toggle() }
+                        toggle("alt", label: "Alt", on: controller.altLatched) { controller.altLatched.toggle() }
+                        symbol("arrow.left", label: "Left") { controller.arrow("D") }
+                        symbol("arrow.up", label: "Up") { controller.arrow("A") }
+                        symbol("arrow.down", label: "Down") { controller.arrow("B") }
+                        symbol("arrow.right", label: "Right") { controller.arrow("C") }
+                        key("^C", label: "Control C") { controller.send([0x03]) }
+                        key("|", label: "Pipe") { controller.send("|") }
+                        key("~", label: "Tilde") { controller.send("~") }
+                        key("/", label: "Slash") { controller.send("/") }
+                        key("-", label: "Dash") { controller.send("-") }
+                        symbol("doc.on.clipboard", label: "Paste") { controller.paste() }
+                    }
+                    .padding(.vertical, 2)
                 }
-                .padding(.vertical, 2)
             }
             .scrollIndicators(.hidden)
-            .scrollClipDisabled()
+            .clipShape(.rect(cornerRadius: 10))
             symbol("keyboard.chevron.compact.down", label: "Hide keyboard") { controller.hideKeyboard() }
         }
     }
 
     private func key(_ t: String, label: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(t).font(HF.mono(14, .medium)).frame(minWidth: 40, minHeight: 38).padding(.horizontal, 4)
+            Text(t).font(HF.mono(14, .medium)).frame(minWidth: 44, minHeight: 44).padding(.horizontal, 2)
         }
         .buttonStyle(.plain)
         .foregroundStyle(HC.fg)
@@ -394,20 +402,21 @@ struct KeyBar: View {
         .accessibilityLabel(label)
     }
 
-    private func toggle(_ t: String, on: Bool, _ action: @escaping () -> Void) -> some View {
+    private func toggle(_ t: String, label: String, on: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(t).font(HF.mono(14, on ? .bold : .medium)).frame(minWidth: 44, minHeight: 38).padding(.horizontal, 4)
+            Text(t).font(HF.mono(14, on ? .bold : .medium)).frame(minWidth: 44, minHeight: 44).padding(.horizontal, 4)
         }
         .buttonStyle(.plain)
         .foregroundStyle(on ? HC.accentFg : HC.fg)
         .contentShape(.rect(cornerRadius: 10))
         .glassEffect(on ? .regular.tint(HC.accent).interactive() : .regular.interactive(), in: .rect(cornerRadius: 10))
+        .accessibilityLabel(label)
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private func symbol(_ s: String, label: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: s).font(.system(size: 14, weight: .semibold)).frame(minWidth: 40, minHeight: 38)
+            Image(systemName: s).font(.system(size: 14, weight: .semibold)).frame(minWidth: 44, minHeight: 44)
         }
         .buttonStyle(.plain)
         .foregroundStyle(HC.fg)

@@ -8,6 +8,9 @@ import Foundation
 /// - A dialog that has just appeared can't be answered for `settleTime`. Permission
 ///   dialogs look alike and their buttons sit in the same place, so a tap meant for
 ///   the last one would land on this one.
+/// - Nor before its question has been in view: the card can be scrolled down to the last one's
+///   options. `settleTime` starts when the view has drawn it from the top (`questionShown`).
+/// - An option takes a tap only when it can be read (`inView`), not a sliver of it at the card's edge.
 /// - A tap is checked against a fresh read of the whole dialog (`AgentDialog.check`).
 /// - One tap at a time, and none while a key from any card locks this one (`keyCall`).
 public struct AnswerCard {
@@ -26,6 +29,10 @@ public struct AnswerCard {
 
     /// What is on screen; nil when there's no dialog the app can read.
     public private(set) var dialog: AgentDialog?
+    /// Goes up whenever there is something new to see first. The view starts at its top for each.
+    public private(set) var showing = 0
+    /// The last `showing` that the view drew; nil when no view reports it.
+    private var seen: Int?
     /// The last read worked on this connection, so `dialog` is what's on screen.
     public private(set) var current = false
     private var ownNote: Note?
@@ -44,7 +51,11 @@ public struct AnswerCard {
     private var last: AgentDialog?
     private let clock: () -> TimeInterval
 
-    public init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) { self.clock = clock }
+    /// - Parameter waitsToBeShown: nothing can be answered before `questionShown`.
+    public init(waitsToBeShown: Bool = false, clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.clock = clock
+        seen = waitsToBeShown ? -1 : nil
+    }
 
     // MARK: What to draw
 
@@ -67,7 +78,7 @@ public struct AnswerCard {
     }
 
     public var canAnswer: Bool {
-        current && !choices.isEmpty && !locked && (settlesAt.map { clock() >= $0 } ?? true)
+        current && !choices.isEmpty && !locked && (seen == nil || seen == showing) && (settlesAt.map { clock() >= $0 } ?? true)
     }
 
     /// The option whose answer is on its way, for its spinner.
@@ -90,13 +101,52 @@ public struct AnswerCard {
 
     /// A new connection or a resume: what was on screen before is not an offer any more.
     public mutating func restart() {
+        if dialog != nil { showing += 1 }
         dialog = nil; current = false; ownNote = nil; settlesAt = nil
         tap = nil   // its key must not go out on the new connection
     }
 
     /// The agent isn't waiting any more: whatever comes next is a fresh start.
     public mutating func stoppedWaiting() {
+        if dialog != nil { showing += 1 }
         dialog = nil; ownNote = nil; settlesAt = nil; last = nil; tap = nil
+    }
+
+    /// The view has drawn `n` (`showing` then) from its top, question first.
+    public mutating func questionShown(_ n: Int) {
+        guard n == showing, seen != nil else { return }
+        seen = n
+        if dialog != nil { settlesAt = clock() + Self.settleTime }
+    }
+
+    /// Whether an option shows well enough for a tap on it to count: all of it, but for its empty edge.
+    /// One that is taller than the part of the card that scrolls (large text) has to fill that instead,
+    /// down to its end.
+    /// - Parameters:
+    ///   - option: from its top to its bottom, in points.
+    ///   - visible: what shows, on the same scale.
+    public static func inView(option: ClosedRange<Double>, visible: ClosedRange<Double>) -> Bool {
+        let height = option.upperBound - option.lowerBound, room = visible.upperBound - visible.lowerBound
+        guard height > 0, room > 0 else { return false }
+        let shows = min(option.upperBound, visible.upperBound) - max(option.lowerBound, visible.lowerBound)
+        let needed = min(height, room), edge = min(needed * 0.1, 8)     // 8: above and below its text
+        return shows >= needed - edge && option.upperBound - visible.upperBound <= edge
+    }
+
+    /// Where a tap that doesn't count scrolls to, as the share of an option's height that is put at the same
+    /// share of the view: 0 its top, 1 its end. Nil: it fits, so just far enough to show it.
+    /// One that is too tall goes to its top first, then on by less than a view: nothing goes by unread.
+    public static func nextStop(option: ClosedRange<Double>, visible: ClosedRange<Double>) -> Double? {
+        let height = option.upperBound - option.lowerBound, room = visible.upperBound - visible.lowerBound
+        guard room > 0, height > room else { return nil }
+        let above = visible.lowerBound - option.lowerBound      // what's hidden of its beginning
+        guard above > -1 else { return 0 }
+        return min(1, (max(0, above) + room * 0.75) / (height - room))
+    }
+
+    /// A tap moved the options instead of answering, so another one may be under the finger now.
+    public mutating func optionsMoved() {
+        if dialog != nil { settlesAt = clock() + Self.settleTime }
     }
 
     public mutating func readFailed() { current = false }
@@ -107,6 +157,7 @@ public struct AnswerCard {
         current = true
         guard d != dialog else { return }
         dialog = d
+        showing += 1
         ownNote = nil
         if let d {
             settlesAt = clock() + Self.settleTime
@@ -141,14 +192,17 @@ public struct AnswerCard {
         tap = nil
         guard let screen else {
             current = false; ownNote = .uncheckedNothingSent
+            showing += 1    // the note is at the top
             return nil
         }
         switch AgentDialog.check(tapped: t.key, shown: t.dialog, request: t.request, screen: screen, record: record) {
         case .send(let key):
             return key
         case .changed(let d):
+            let before = showing
             show(d)
             // Also when it looks the same but is another request.
+            if showing == before { showing += 1 }
             settlesAt = clock() + Self.settleTime
             ownNote = .changedNothingSent
             return nil

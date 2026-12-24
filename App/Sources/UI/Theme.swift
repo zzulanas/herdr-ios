@@ -9,47 +9,11 @@ enum HerdrTheme {
     /// The mod host passes this to mods' theme().
     static func tokens(dark: Bool) -> [String: String] { dark ? graphite : paper }
 
-    // MARK: Palettes (SPEC §6, resolved with settings.rs rules)
-
-    private static let graphiteAnsi = ["#45484f", "#dc8c95", "#a6bd91", "#d8be87", "#96b2d7", "#b5a2ce", "#8cbdc3", "#d2d4d9",
-                                       "#818793", "#f0a5ad", "#bad5a2", "#ead2a1", "#b0cbef", "#cbb7e6", "#a4d5db", "#f0f0f2"]
-    private static let paperAnsi = ["#25272c", "#c62a2a", "#1a7f37", "#8f5d00", "#1f62d0", "#7a45c8", "#0f6f74", "#5f6068",
-                                    "#7b7e87", "#d1242f", "#1f883d", "#9a6700", "#0969da", "#8250df", "#1b7c83", "#111214"]
-
-    static let graphite: [String: String] = {
-        var t: [String: String] = [
-            "background": "#17191d", "surface": "#17191d", "canvas": "#131518", "chrome": "#101114",
-            "popover": "#25272b", "raised": "#2c2e31", "hover": "#ffffff0e", "selected": "#ffffff17",
-            "border": "#ffffff18", "input": "#ffffff24", "foreground": "#eeeeef", "muted": "#98999b",
-            "dim": "#696a6d", "ring": "#aeaeb0", "terminal_foreground": "#d2d4d9", "cursor": "#d2d4d9",
-            "selection": "#394454", "accent": "#96b2d7", "accent_foreground": "#17191d",
-            "working": "#e5c07b", "blocked": "#f0705f", "done": "#76a8ff", "idle": "#696a6d", "unknown": "#696a6d",
-            "solid": "#eeeeef", "solid_foreground": "#111215",
-        ]
-        for (i, c) in graphiteAnsi.enumerated() { t["ansi\(i)"] = c }
-        return t
-    }()
-
-    static let paper: [String: String] = {
-        var t: [String: String] = [
-            "background": "#ffffff", "surface": "#ffffff", "canvas": "#fafaf9", "chrome": "#f1f1ee",
-            "popover": "#ffffff", "raised": "#f6f6f6", "hover": "#0000000c", "selected": "#00000012",
-            "border": "#00000017", "input": "#00000026", "foreground": "#1b1b1e", "muted": "#69696a",
-            "dim": "#969698", "ring": "#5f5f62", "terminal_foreground": "#25272c", "cursor": "#25272c",
-            "selection": "#cfdcf5", "accent": "#1f62d0", "accent_foreground": "#ffffff",
-            "working": "#9a6700", "blocked": "#c93c2c", "done": "#2f6fe4", "idle": "#a8a8aa", "unknown": "#a8a8aa",
-            "solid": "#1b1b1e", "solid_foreground": "#ffffff",
-        ]
-        for (i, c) in paperAnsi.enumerated() { t["ansi\(i)"] = c }
-        return t
-    }()
-
-    /// Space badge palette (spaces/main.js:37): fixed, theme-independent.
-    static let badgeColors: [String: String] = [
-        "ansi6": "#22a99a", "ansi3": "#e3814f", "ansi4": "#5b8def",
-        "ansi5": "#8b7cf6", "ansi2": "#3fae6a", "ansi1": "#d9649a",
-    ]
-    static let badgeOrder = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"]
+    // The values are in HerdrKit, where PaletteTests can check them.
+    static var graphite: [String: String] { Palette.dark }
+    static var paper: [String: String] { Palette.light }
+    static var badgeColors: [String: String] { Palette.badges }
+    static var badgeOrder: [String] { Palette.badgeOrder }
 }
 
 // MARK: Hex parsing
@@ -86,6 +50,7 @@ extension Color {
 // MARK: Semantic colors (dynamic; no environment plumbing needed)
 
 /// Herdr design tokens as SwiftUI colors. They resolve per color scheme.
+/// Text in a color, or on a background, that PaletteTests doesn't list yet: add the pair there.
 enum HC {
     static let background = Color(uiColor: .herdr("background"))
     static let canvas = Color(uiColor: .herdr("canvas"))
@@ -101,6 +66,9 @@ enum HC {
     static let dim = Color(uiColor: .herdr("dim"))
     static let ring = Color(uiColor: .herdr("ring"))
     static let accent = Color(uiColor: .herdr("accent"))
+    /// Under text the system writes in white (swipe actions), in both themes.
+    static let accentUnderWhite = Color(hex: Palette.light["accent"]!)
+    static let blockedUnderWhite = Color(hex: Palette.light["blocked"]!)
     static let accentFg = Color(uiColor: .herdr("accent_foreground"))
     static let working = Color(uiColor: .herdr("working"))
     static let blocked = Color(uiColor: .herdr("blocked"))
@@ -176,6 +144,14 @@ enum HM {
 // MARK: Small shared styles
 
 extension View {
+    /// The main button. The system writes on it in white, which can't be read on Graphite's pale accent.
+    func herdrProminent() -> some View {
+        buttonStyle(ProminentButton())
+    }
+
+    /// For the label of a small glass button: with the button's own padding it's 44 pt to touch.
+    func touchLabel() -> some View { frame(minWidth: 24, minHeight: 30) }
+
     /// Herdr card: background fill, hairline border, radius 10-ish. Content surface (no glass).
     func herdrCard(radius: CGFloat = HM.cardRadius, focused: Bool = false) -> some View {
         self
@@ -186,6 +162,28 @@ extension View {
     /// Section header: 11.5 medium dim, sentence case.
     func herdrSectionHeader() -> some View {
         self.font(HF.ui(12.5, .medium, relativeTo: .footnote)).foregroundStyle(HC.dim)
+    }
+}
+
+/// Like `.plain`, but a disabled label keeps its colours: `.plain` draws it at about half, which can't
+/// be read. For buttons that say something while disabled ("Saving…"), or that show it their own way.
+struct UnfadedButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+/// Colours the label itself: set around the button, the system style may put its white over it.
+private struct ProminentButton: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button(role: configuration.role, action: configuration.trigger) { Colored(content: configuration.label) }
+            .buttonStyle(.glassProminent)
+    }
+
+    private struct Colored<Content: View>: View {
+        var content: Content
+        @Environment(\.isEnabled) private var enabled
+        var body: some View { content.foregroundStyle(enabled ? HC.accentFg : HC.muted) }
     }
 }
 
