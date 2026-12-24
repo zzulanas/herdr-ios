@@ -294,7 +294,6 @@ final class MachineIdentityTests: XCTestCase {
         openSettings(["HERDR_DEBUG_OTHER_BOX": "replaced"])
         otherBoxRow.swipeLeft()
         app.buttons["Connect"].tap()
-        app.navigationBars.buttons["Done"].tap()
         XCTAssertTrue(text("If other-box was a different machine before, that one keeps sending notifications").waitForExistence(timeout: 8), "it didn't say")
         shot("box-replaced")
     }
