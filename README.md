@@ -114,6 +114,8 @@ open Herdr.xcodeproj                                     # run the Herdr scheme
 
 Command-line builds need `-skipPackagePluginValidation` (SwiftTerm ships a build plugin).
 
+Release builds leave out your Mac's folder names; keep the `.dSYM` next to the app to read crash reports. To check a built app, mods included: `scripts/hide-build-paths.sh --check path/to/Herdr.app`.
+
 ### Your mods
 
 List the mods to bundle in `Config/mods.txt`, one per line. Each line has the folder name in `~/.config/herdr-app/mods`, plus the block id it uses in the desktop layout if that differs from the name:
