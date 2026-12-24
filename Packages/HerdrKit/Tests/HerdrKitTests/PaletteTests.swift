@@ -79,6 +79,7 @@ final class PaletteTests: XCTestCase {
             Pair("accent", on: [form], used: "Settings: buttons"),
             Pair("accent", on: ["raised"], used: "Chat: a link in an agent's message; review: 'Copy', 'Show all' and the sign of an answer (on glass, about this grey)"),
             Pair("accent", on: bubble, used: "Chat: a link in your message"),
+            Pair("accent", on: [glass], used: "'Forget host key' in the connect form and after a failed connection"),
             Pair("accent", on: question, used: "question card: 'Open Terminal'"),
             Pair("accent_foreground", on: ["accent"], used: "main buttons, 'New agent' +, Send, a latched key; review: 'Approve', 'Tell the agent'"),
             Pair("#ffffff", on: [Palette.light["accent"]!], used: "Settings: 'Connect' when a machine is swiped"),
