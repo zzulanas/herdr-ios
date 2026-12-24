@@ -4,7 +4,7 @@ import XCTest
 /// Every colour the app writes or draws with, on every background it really sits on, in both
 /// themes. A new view that puts a colour somewhere new adds its pair here, with where it is.
 ///
-/// Not covered: Liquid Glass, whose colour depends on what's behind it (toasts, bottom bars, tab
+/// Not covered: Liquid Glass over content, whose colour depends on what's behind it (toasts, bottom bars, tab
 /// chips) and which is judged from screenshots; terminal text, which programs colour themselves;
 /// and anything disabled.
 final class PaletteTests: XCTestCase {
@@ -25,8 +25,14 @@ final class PaletteTests: XCTestCase {
     /// iOS's own row colour in a Form inside a sheet.
     private static func form(dark: Bool) -> String { dark ? "#2c2c2e" : "#ffffff" }
 
+    /// iOS's own background of a Form in a sheet that sets none (the notifier's setup).
+    private static func sheet(dark: Bool) -> String { dark ? "#1c1c1e" : "#f2f2f7" }
+
+    /// Glass over a plain background, as measured in pictures: the worst found (ReadableTests looks again).
+    private static func glass(dark: Bool) -> String { dark ? "#35383d" : "#fbfbfa" }
+
     private static func pairs(dark: Bool) -> [Pair] {
-        let form = form(dark: dark)
+        let form = form(dark: dark), sheet = sheet(dark: dark), glass = glass(dark: dark)
         let selectedRow = ["background", "selected"], pressedRow = ["background", "hover"]
         let bubble = ["canvas", "accent@0.16"], question = ["canvas", "blocked@0.12"]
         let ask = ["canvas", "accent@0.1"], onPicture = ["#ffffff", "#000000@0.62"]     // a white picture is the worst
@@ -52,14 +58,16 @@ final class PaletteTests: XCTestCase {
             Pair("muted", on: [form], used: "Settings: values"),
             Pair("muted", on: ask, used: "review: where to answer"),
             Pair("muted", on: ["chrome"], used: "'All reviews' in the iPad sidebar when none waits"),
+            Pair("muted", on: [glass], used: "placeholders on glass: messages in Chat and the terminal, a review comment"),
             Pair("muted", on: question, used: "question card: why there are no buttons"),
-            Pair("dim", on: ["canvas"], used: "section titles, 'Worked for', hints"),
+            Pair("dim", on: ["canvas"], used: "section titles, 'Worked for', hints, Settings: headers and footers; an empty space; New agent: the folder's placeholder"),
+            Pair("dim", on: [sheet], used: "notifier setup: headers and footers"),
             Pair("dim", on: ["chrome"], used: "section titles in the iPad sidebar"),
-            Pair("dim", on: ["background"], used: "paths, times, addresses in cards"),
+            Pair("dim", on: ["background"], used: "paths, times, addresses, placeholders in cards"),
             Pair("dim", on: selectedRow, used: "Home: a space's path in the selected row on iPad"),
             Pair("dim", on: pressedRow, used: "Home: a path in a pressed row"),
             Pair("dim", on: ["raised"], used: "question card: an option's number; list markers in an agent's message"),
-            Pair("dim", on: [form], used: "Settings: addresses and explanations"),
+            Pair("dim", on: [form], used: "Settings: addresses, explanations, placeholders"),
             Pair("dim", on: question, used: "question card: 'End' under a scrolled part"),
             Pair("terminal_foreground", on: ["background"], used: "space: preview of a terminal"),
             // Accent
@@ -71,6 +79,7 @@ final class PaletteTests: XCTestCase {
             Pair("accent", on: [form], used: "Settings: buttons"),
             Pair("accent", on: ["raised"], used: "Chat: a link in an agent's message; review: 'Copy', 'Show all' and the sign of an answer (on glass, about this grey)"),
             Pair("accent", on: bubble, used: "Chat: a link in your message"),
+            Pair("accent", on: [glass], used: "'Forget host key' in the connect form and after a failed connection"),
             Pair("accent", on: question, used: "question card: 'Open Terminal'"),
             Pair("accent_foreground", on: ["accent"], used: "main buttons, 'New agent' +, Send, a latched key; review: 'Approve', 'Tell the agent'"),
             Pair("#ffffff", on: [Palette.light["accent"]!], used: "Settings: 'Connect' when a machine is swiped"),
@@ -80,7 +89,7 @@ final class PaletteTests: XCTestCase {
             Pair("blocked", on: ["background"], used: "a failed tool's output, a failed mod"),
             Pair("blocked", on: ["chrome"], used: "'Needs you' above the agents in the iPad sidebar"),
             Pair("blocked", on: ["canvas"], used: "'Needs you' above the agents; errors in the connect form and New agent; the failure icon"),
-            Pair("blocked", on: [form], used: "Settings: a failed update, an address that showed another host key"),
+            Pair("blocked", on: [form], used: "Settings: 'Disconnect', 'Forget host key', 'Remove'; a failed update, an address that showed another host key"),
             Pair("blocked", on: question, used: "question card: notes and 'More below'"),
             Pair("working", on: ["canvas"], used: "Chat: '1:36 working'"),
             Pair("working", on: ["raised"], .mark, used: "review: a picture that loads"),

@@ -630,7 +630,7 @@ private struct ModInputView: View {
     @State private var value = ""
 
     var body: some View {
-        TextField(info.placeholder, text: $value)
+        TextField(info.placeholder, text: $value, prompt: .placeholder(info.placeholder))
             .font(text.font)
             .foregroundStyle(text.swiftColor)
             .textInputAutocapitalization(.never)

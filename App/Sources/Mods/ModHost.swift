@@ -149,7 +149,8 @@ struct ModSettingsView: View {
 
     var body: some View {
         Section {
-            SecureField(hasKey ? "Linear key saved — paste to replace" : "Linear API key (lin_api_…)", text: $linearKey)
+            let prompt = hasKey ? "Linear key saved — paste to replace" : "Linear API key (lin_api_…)"
+            SecureField(prompt, text: $linearKey, prompt: .placeholder(prompt))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(HF.mono(13))
@@ -163,17 +164,17 @@ struct ModSettingsView: View {
                 .disabled(linearKey.trimmingCharacters(in: .whitespaces).isEmpty)
                 if hasKey {
                     Spacer()
-                    Button("Remove", role: .destructive) {
+                    Button(role: .destructive) {
                         ModHub.shared.setSecret("linear-api-key", nil)
                         hasKey = false
-                    }
+                    } label: { Text.destructive("Remove") }
                 }
             }
             Button("Reload mods") { ModHub.shared.reloadAll() }
         } header: {
-            Text("Mods")
+            Text.formNote("Mods")
         } footer: {
-            Text(saved ? "Saved in the Keychain on this device." : "Mods run on this phone and read live data from the machine. The Linear key stays in this device's Keychain.")
+            Text.formNote(saved ? "Saved in the Keychain on this device." : "Mods run on this phone and read live data from the machine. The Linear key stays in this device's Keychain.")
         }
     }
 }

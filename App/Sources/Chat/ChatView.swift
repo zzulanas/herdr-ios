@@ -822,8 +822,9 @@ private struct ChatComposer: View {
             }
             GlassEffectContainer(spacing: 8) {
                 HStack(alignment: .bottom, spacing: 8) {
-                    TextField("Message \(store.displayName(of: address))", text: Binding { store.draft(for: address) } set: { store.setDraft($0, for: address) },
-                              axis: .vertical)
+                    let prompt = "Message \(store.displayName(of: address))"
+                    TextField(prompt, text: Binding { store.draft(for: address) } set: { store.setDraft($0, for: address) },
+                              prompt: .placeholder(prompt, onGlass: true), axis: .vertical)
                         .font(HF.ui(15.5))
                         .lineLimit(1...6)
                         .focused($focused)

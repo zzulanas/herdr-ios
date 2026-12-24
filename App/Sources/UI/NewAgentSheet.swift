@@ -33,7 +33,7 @@ struct NewAgentSheet: View {
                     whereSection
                     if program != "shell" {
                         SectionLabel(title: "Task (optional)")
-                        TextField("What should it work on?", text: $task, axis: .vertical)
+                        TextField("Task", text: $task, prompt: .placeholder("What should it work on?"), axis: .vertical)
                             .font(HF.ui(15.5))
                             .lineLimit(3...8)
                             .focused($focus, equals: .task)
@@ -173,7 +173,7 @@ struct NewAgentSheet: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(target == .newFolder ? .isSelected : [])
             if target == .newFolder {
-                TextField("~/projects/my-app", text: $folder)
+                TextField("Folder", text: $folder, prompt: .placeholder("~/projects/my-app"))
                     .font(HF.mono(14))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()

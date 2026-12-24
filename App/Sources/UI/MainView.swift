@@ -89,11 +89,12 @@ struct MainView: View {
     /// Launch-time navigation for verification without taps:
     /// HERDR_DEBUG_OPEN=t1 | <space id> | <space name> | settings | new
     /// HERDR_DEBUG_OPEN_MOD=<mod> (full sheet of a mod)
-    @State private var debugOpened = false
+    /// Once per launch, not per view: another machine can get a new MainView, and this would then cover what a tap opened.
+    private static var debugOpened = false
     private func debugOpen() {
-        guard !debugOpened, !store.spaces.isEmpty else { return }
+        guard !Self.debugOpened, !store.spaces.isEmpty else { return }
         let env = ProcessInfo.processInfo.environment
-        debugOpened = true
+        Self.debugOpened = true
         if let target = env["HERDR_DEBUG_OPEN"], !target.isEmpty {
             if target == "settings" { nav.showSettings = true }
             else if target == "new" { nav.showNewAgent = true }

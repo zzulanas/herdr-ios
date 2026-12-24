@@ -163,6 +163,7 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(app.buttons["Forget host key"].waitForExistence(timeout: 10), "no way out")
         XCTAssertTrue(text(app, containing: "host key changed").exists)
         shot(app, "host-key-changed")
+        assertReadable(app, app.buttons["Forget host key"], "Forget host key")
         sleep(4)
         XCTAssertFalse(app.staticTexts["retry-status"].exists, "it goes on trying")
         XCTAssertFalse(home(app).exists)
@@ -198,6 +199,7 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(forget.waitForExistence(timeout: 5), "no way out")
         for _ in 0..<3 where !forget.isHittable { app.swipeUp() }
         shot(app, "form-host-key")
+        assertReadable(app, forget, "Forget host key in the form")
         forget.tap()
         XCTAssertTrue(text(app, containing: "someone may be intercepting").waitForExistence(timeout: 5), "no warning")
         XCTAssertTrue(core.silent)
