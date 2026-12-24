@@ -235,9 +235,10 @@ extension AppStore {
         let now = Date()
         ChatModel.demoPost(address, [.user(text, now)])
         setDemoStatus(address, "working")
-        if text.contains("edit-machine"), let m = activeMachine {   // as if its port was edited, and then edited back
+        if text.contains("edit-machine"), let m = activeMachine {   // as if all its addresses were edited, and then edited back
             var other = m
-            other.port += 1
+            other.host = "edited-box.local"
+            other.otherAddresses = []
             saveMachine(other, password: nil)
             saveMachine(m, password: nil)
         }
