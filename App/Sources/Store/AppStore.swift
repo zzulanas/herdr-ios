@@ -112,6 +112,8 @@ final class AppStore {
     @ObservationIgnored private var loggedThisLaunch = false
     /// The running attempt's number in the log, and when it began.
     @ObservationIgnored private var attempt: (id: Int, start: Date)?
+    /// Looks into an attempt that got no answer, until the next one begins.
+    @ObservationIgnored private var answerProbe: (probe: AnswerProbe, route: Int, entry: Int)?
     /// Why we aren't connected, with the network as it was then.
     @ObservationIgnored private var lastFailure: Failure?
     private struct Failure {
@@ -193,6 +195,7 @@ final class AppStore {
             followTap()
         case .background:
             sceneActive = false
+            stopAnswerProbe()
             saveAttentionNow()
             #if DEBUG
             debugLeft()
@@ -1051,7 +1054,9 @@ final class AppStore {
     private func dialFailed(_ error: Error, gen: Int) {
         guard gen == generation else { return }
         var error = error, at = race?.winner?.address, otherKeys = OtherKeys()
+        var silent: (address: MachineAddress, route: Int)?
         if let none = error as? RaceTransport.Failed {
+            silent = AnswerProbe.subject(of: none.all).flatMap { a in race?.addresses.firstIndex(of: a).map { (a, $0) } }
             error = none.reason
             at = none.failure.address
             otherKeys = OtherKeys(none.all)
@@ -1085,6 +1090,7 @@ final class AppStore {
             connectionLog.end(.failed(what), for: ended.id, after: Date().timeIntervalSince(ended.start),
                               retryIn: nextRetry.map { max(0, $0.timeIntervalSinceNow) })
             saveLog()
+            if let silent { probeAnswer(silent.address, silent.route, entry: ended.id) }
         }
     }
 
@@ -1097,6 +1103,7 @@ final class AppStore {
 
     /// Closes the connection, or the attempt at one, quietly (no callbacks from it).
     private func closeLink() {
+        stopAnswerProbe()
         endAttempt(.abandoned)
         connectTask?.cancel(); connectTask = nil
         teardownClient()
@@ -1114,7 +1121,9 @@ final class AppStore {
         guard gen == generation, let a = attempt else { return }
         let after = date.timeIntervalSince(a.start)
         switch e {
-        case .dialling(let i): connectionLog.dialled(i, for: a.id, after: after)
+        case .dialling(let i):
+            connectionLog.dialled(i, for: a.id, after: after)
+            if let to = race?.addresses[i] { logWay(to: to, i, entry: a.id) }
         case .won(let i):       // the machine showed its host key
             connectionLog.ended(i, .won, for: a.id, after: after)
             mark(.key, gen: gen, at: date)
@@ -1127,6 +1136,45 @@ final class AppStore {
         guard let a = attempt else { return }
         attempt = nil
         connectionLog.end(outcome, for: a.id, after: Date().timeIntervalSince(a.start))
+        saveLog()
+    }
+
+    /// How the address is dialled, in kinds: directly or not, by which way out, and what the system's
+    /// lookup makes of it. Also when it works: that is how the log shows what the lookup would have
+    /// done. Beside the attempt, which doesn't wait for it.
+    private func logWay(to address: MachineAddress, _ route: Int, entry: Int) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            if let direct = DialTarget.direct(address.host, port: address.port) {
+                let from = direct.wayOut()
+                Task { @MainActor in self?.connectionLog.dialledDirectly(route, from: from, for: entry); self?.saveLog() }
+            }
+            // Only an address can be translated, and a name's lookup can take long.
+            guard DialTarget.literal(address.host, port: address.port) != nil else { return }
+            let found = DialTarget.kinds(of: address.host, port: address.port)
+            Task { @MainActor in self?.connectionLog.lookedUp(route, found, for: entry); self?.saveLog() }
+        }
+    }
+
+    /// Does Network framework get an answer where our sockets got none? Only for the log: the retry
+    /// is already scheduled, and ends this.
+    private func probeAnswer(_ address: MachineAddress, _ route: Int, entry: Int) {
+        stopAnswerProbe()
+        guard sceneActive, attempt == nil, let probe = AnswerProbe(address) else { return }
+        answerProbe = (probe, route, entry)
+        probe.start { [weak self, weak probe] check in
+            Task { @MainActor in
+                guard let self, let probe, self.answerProbe?.probe === probe else { return }
+                self.answerProbe = nil
+                self.connectionLog.checked(check, route, for: entry)
+                self.saveLog()
+            }
+        }
+    }
+
+    private func stopAnswerProbe() {
+        guard let (probe, route, entry) = answerProbe else { return }
+        answerProbe = nil
+        connectionLog.checked(probe.stop(), route, for: entry)
         saveLog()
     }
 
