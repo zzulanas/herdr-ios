@@ -40,7 +40,13 @@ elif args == ["server", "status"]:
     core = load("core.json")
     if core is None: sys.exit("no core running")
     show({"core": core, "version": "0.0.0"})
+elif args == ["connect"]:
+    ask = json.loads(sys.stdin.readline())
+    time.sleep(load("doc-delay.json", 0))
+    if ask["method"] != "doc.get" or load("doc-down.json"): sys.exit("fake hc: no answer")
+    show({"jsonrpc": "2.0", "id": ask["id"], "result": {"value": load("docs.json", {}).get(ask["params"]["name"]), "version": 1}})
 elif args[0] == "get":
+    time.sleep(load("get-delay.json", {}).get(args[1], 0))
     t = (load("terminals.json") or {}).get(args[1])
     if t is None: sys.exit("no terminal " + args[1])
     show(t)
@@ -251,6 +257,11 @@ class Box(unittest.TestCase):
         self.until(lambda: len(self.arrived()) >= len(expected), f"{len(expected)} pushes")
         self.assertEqual(self.arrived(), list(expected))
 
+    def arrive(self, *expected):
+        """These, in any order: agents on other machines have their own thread."""
+        self.until(lambda: len(self.arrived()) >= len(expected), f"{len(expected)} pushes")
+        self.assertEqual(sorted(self.arrived()), sorted(expected))
+
     def heard(self, address, word, turn=None):
         """The service has taken this in and has nothing left to send about it."""
         def test():
@@ -401,7 +412,7 @@ class NoLostChanges(Box):
         self.line({"seq": 1, "terminals": copies + [agent("t1", "working")]})
         self.says("t1", "idle")
         # gpu/gone can't be asked: sent, rather than lost.
-        self.arrives(("gpu/new", DONE), ("gpu/none", DONE), ("gpu/gone", DONE), ("t1", DONE))
+        self.arrive(("gpu/new", DONE), ("gpu/none", DONE), ("gpu/gone", DONE), ("t1", DONE))
         self.heard("gpu/old", "idle")
 
     def test_new_agent_on_another_machine_during_a_restart(self):
@@ -413,7 +424,7 @@ class NoLostChanges(Box):
         self.connect(agent("gpu/t1", "idle"), agent("t1", "working"), agent("gpu/t2", "blocked", turn=1, created_ms=now, status_ms=None),
                      agent("gpu/t3", "blocked", turn=1, created_ms=OLD))
         self.says("t1", "idle")
-        self.arrives(("gpu/t2", NEEDS), ("t1", DONE))
+        self.arrive(("gpu/t2", NEEDS), ("t1", DONE))
 
     def test_a_wrong_entry_in_the_state_file_is_skipped(self):
         state = {"core": CORE, "since": {"": OLD, "gpu": "x"}, "agents": {
@@ -546,7 +557,7 @@ class Sending(Box):
         m.log = lambda *a: None
         sender = m.Sender(None, {}, m.Core())
         for i in range(m.QUEUE + 5):
-            sender.put(m.Job("done", agent(f"t{i}")))
+            sender.put(m.Job("done", f"t{i}", agent(f"t{i}")))
         self.assertEqual(len(sender.jobs), m.QUEUE)
         self.assertNotIn("t4", sender.jobs)
         self.assertIn("t5", sender.jobs)
@@ -625,6 +636,44 @@ class Sending(Box):
         self.heard("t1", "working")
         self.says("t2", "idle")
         self.arrives(("t2", DONE))
+
+
+    def test_an_error_after_sending_does_not_send_again(self):
+        """The push is out: ending the service here would repeat it at every start."""
+        broken = LAUNCH.replace("m.run()", """
+def settle(self, address):
+    if address == "t1": raise RuntimeError("no")
+    real(self, address)
+real, m.Watcher.settle = m.Watcher.settle, settle
+m.run()""")
+        self.start(launch=broken)
+        self.connect(agent("t1", "working"), agent("t2", "working"))
+        self.says("t1", "blocked")
+        self.arrives(("t1", NEEDS))
+        self.says("t2", "blocked")
+        self.arrives(("t1", NEEDS), ("t2", NEEDS))
+        self.assertIsNone(self.service.poll())
+
+    def test_a_slow_machine_holds_up_only_its_own_agents(self):
+        far = [f"other/t{i}" for i in range(1, 4)]
+        self.put("get-delay.json", {a: 1.5 for a in far})
+        self.start()
+        self.connect(agent("t1", "working"), *[agent(a, "working") for a in far])
+        self.heard("t1", "working")
+        # They finished during a gap, so their machine is asked how long ago.
+        self.missed(agent("t1", "working"), *[agent(a, "idle", turn=1) for a in far])
+        self.until(lambda: ["get", far[0]] in self.calls(), "question")
+        began = time.monotonic()
+        self.says("t1", "blocked")
+        self.arrives(("t1", NEEDS))
+        self.assertLess(time.monotonic() - began, 1.2)
+
+    def test_needs_you_goes_first(self):
+        m = load_script(self.home)
+        sender = m.Sender(None, {}, m.Core())
+        for kind, address in (("done", "t1"), ("done", "other/t1"), ("blocked", "t2"), ("blocked", "other/t2")):
+            sender.put(m.Job(kind, address, agent(address)))
+        self.assertEqual([sender.next(afar)[0].address for afar in (False, True)], ["t2", "other/t2"])
 
 
 class DeadTokens(Box):

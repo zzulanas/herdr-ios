@@ -152,7 +152,7 @@ final class Push {
     #endif
 }
 
-/// Registers for pushes and routes taps to the agent they're about.
+/// Registers for pushes and routes taps to the agent or review they're about.
 final class HerdrAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     @MainActor static weak var store: AppStore? { didSet { deliver() } }
     /// A tap that launched the app can come before there is a store.

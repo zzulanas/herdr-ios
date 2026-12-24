@@ -47,7 +47,7 @@ The app opens an SSH exec channel to your machine and runs `herdr-core connect`.
 ## Notifications
 
 iOS closes the app's SSH connection in the background, so the phone can't see an agent start waiting. Your machine sends the notification instead:
-- **The notifier:** `herdr-notify` is a short Python script running as a systemd user service. It follows `hc events` and, when an agent becomes blocked or finishes a turn, pushes to Apple over HTTP/2 with your APNs key.
+- **The notifier:** `herdr-notify` is a short Python script running as a systemd user service. It follows `hc events` and, when an agent becomes blocked, finishes a turn or publishes a [review card](#review-cards), pushes to Apple over HTTP/2 with your APNs key.
 - **Your phone's address:** the app hands its push token to the machine over the open connection, in `~/.config/herdr-ios/devices/`.
 
 Setup needs a paid Apple Developer account:
@@ -65,10 +65,12 @@ Removing a machine while connected to it also takes your phone off its list. Oth
 The key stays on your machine in `~/.config/herdr-ios`, readable only by you. Sub-agents and plain shells don't notify, and you can tune what does in `~/.config/herdr-ios/notify.json`:
 
 ```json
-{"on": ["blocked", "done"], "subagents": false, "detail": true}
+{"on": ["blocked", "done"], "subagents": false, "reviews": true, "detail": true}
 ```
 
-A "needs you" push shows the question, a few lines of what is being approved, and the options, so anyone near your phone can read them. Set `"detail": false` to leave out what the agent's screen and title say. Restart the service after a change: `systemctl --user restart herdr-notify`.
+A "needs you" push shows the question, a few lines of what is being approved, and the options, so anyone near your phone can read them. Set `"detail": false` to leave out what the agent's screen and title say, and a review's title and summary. Restart the service after a change: `systemctl --user restart herdr-notify`.
+
+A review card gives one push, with its title and the first line of its summary, and a tap opens it. It stands in for that agent's "finished" push, so one piece of work doesn't ring twice; "needs you" always comes through. Set `"reviews": false` for no pushes about cards. This needs notifier 2.1.0 or newer on the machine the card is on.
 
 Changes made while the notifier or `hc events` restarts are pushed when it's back. Failed pushes are tried again for about five minutes, as long as the agent still needs you.
 
@@ -161,7 +163,7 @@ Tests:
 
 This is early. It's tested against herdr-core 0.1.14 on a real Linux machine. Known gaps:
 - Chat covers Claude Code only.
-- Replying straight from a notification (Yes/No) isn't built yet; tapping opens the agent.
+- Replying straight from a notification (Yes/No) isn't built yet; tapping opens the agent or the review.
 - Of machines added inside herdr-core (`hc machine add`), only the agents and terminals are listed, not their spaces.
 
 ## Credits

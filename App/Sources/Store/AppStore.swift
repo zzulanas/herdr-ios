@@ -78,14 +78,14 @@ final class AppStore {
     private var pending = PendingInput()
     private func place(_ address: String) -> PendingInput.Place { .init(machine: activeMachineID, address: address) }
 
-    /// The tapped push or alert whose agent isn't open yet; it waits for the right machine.
+    /// The tapped push or alert whose agent or review isn't open yet; it waits for the right machine.
     @ObservationIgnored private var tapInHand = TapInHand()
     /// Disconnected by hand, and not connected since.
     @ObservationIgnored private var stoppedByHand = false
     /// Goes up with each tap, so sheets get out of its way.
     private(set) var taps = 0
-    /// Where the tap led: a terminal here that the UI should open; the navigator clears it.
-    var opening: String?
+    /// Where the tap led: a screen the UI should open; the navigator clears it.
+    var opening: Route?
     /// The machines the connected core has added (core id -> its name), as asked for the current tap.
     @ObservationIgnored private var listedMachines: [String: String]?
     @ObservationIgnored private var settling: Task<Void, Never>?
@@ -720,7 +720,7 @@ final class AppStore {
 
     // MARK: Opening what was tapped
 
-    /// Someone tapped a push, or an alert in the app: open its agent, wherever it is.
+    /// Someone tapped a push, or an alert in the app: open its agent or review, wherever it is.
     func open(_ tap: PendingOpen) {
         stopAsking()
         tapInHand.take(tap)
@@ -760,12 +760,35 @@ final class AppStore {
     private func settlePendingOpen() {
         guard sceneActive, let tap = tapInHand.tap else { return }
         stopAsking()
-        let core = hello?.coreID
+        let core = hello?.coreID, tapped = tap.card == nil ? "agent" : "review"
         switch tap.next(.init(machines: machines, active: activeMachineID, core: core, connected: phase == .connected,
-                              stopped: stoppedByHand, terminals: Set(terminals.keys), listed: listedMachines)) {
+                              stopped: stoppedByHand, terminals: Set(terminals.keys), listed: listedMachines,
+                              cards: core.map { reviews.ids($0) } ?? [])) {
         case .open(let address):
             dropPendingOpen()
-            opening = address
+            opening = .terminal(address)
+        case .review(let core, let card):
+            // Its screen says so if it was deleted, or can't be loaded.
+            dropPendingOpen()
+            opening = .review(.init(core: core, card: card))
+        case .missingCard(let core):
+            // The list may be behind, or not read yet.
+            let question = tapInHand.ask()
+            settling = Task {
+                let answered = await reviews.read()
+                if !answered { await waitForLostLink() }
+                guard stillAsking(question, core) else { return }
+                if let id = reviews.ids(core).first(where: { ReviewCard.ref($0) == tap.card }) {
+                    dropPendingOpen()
+                    opening = .review(.init(core: core, card: id))
+                } else if !answered {
+                    giveUp("Couldn't open that review", "No answer from \(machineTitle). Tap it again.")
+                } else if case .unreadable(let why) = reviews.list {
+                    giveUp("Couldn't open that review", "This version can't read the reviews on \(machineTitle): \(why)")
+                } else {
+                    giveUp("That review is gone", "It isn't on \(machineTitle)'s list any more.")
+                }
+            }
         case .wait:
             break
         case .askForMachines:
@@ -795,7 +818,7 @@ final class AppStore {
                 switch PendingOpen.lookup(failure) {
                 case .there:
                     dropPendingOpen()
-                    opening = address
+                    opening = .terminal(address)
                 case .gone:
                     giveUp("That agent is gone", "It isn't running on \(machine) any more.")
                 case .unreachable:
@@ -805,10 +828,10 @@ final class AppStore {
                 }
             }
         case .unidentified:
-            giveUp("Couldn't open that agent", "\(machineTitle) doesn't say which machine it is. Updating herdr-core there may help.")
+            giveUp("Couldn't open that \(tapped)", "\(machineTitle) doesn't say which machine it is. Updating herdr-core there may help.")
         case .unknownMachine(let unsure):
             let name = tap.name ?? "a machine Herdr doesn't know"
-            giveUp("Can't open that agent", unsure
+            giveUp("Can't open that \(tapped)", unsure
                 ? "It's on \(name). Connect to that machine once, so Herdr knows it next time."
                 : "It's on \(name), which isn't one of your machines here.")
         }

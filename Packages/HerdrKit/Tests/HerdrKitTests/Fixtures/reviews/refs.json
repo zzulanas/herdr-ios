@@ -1,0 +1,38 @@
+{
+  "about": "What a push calls a card: the first 16 hex digits of the SHA-256 of its id. herdr-notify and the app must agree.",
+  "cards": [
+    {
+      "id": "totals-a1",
+      "ref": "1ca922346e06f203"
+    },
+    {
+      "id": "20261223-0930-fire-jane-doe-after-the-audit-a1b2c3d4",
+      "ref": "05f78bc34ee65733"
+    },
+    {
+      "id": "20261223-0800-checkout-totals-update-instantly-a1b2c3d4",
+      "ref": "912278e18deeed74"
+    },
+    {
+      "id": "20261223-0930-card-0f0f0f0f",
+      "ref": "9c35c5eaa61819d1"
+    },
+    {
+      "id": "0",
+      "ref": "5feceb66ffc86f38"
+    },
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ref": "2816597888e4a0d3"
+    }
+  ],
+  "bad": [
+    "",
+    "0123456789abcde",
+    "0123456789abcdef0",
+    "0123456789ABCDEF",
+    "0123456789abcdeg",
+    "../../etc/passwd",
+    "totals-a1"
+  ]
+}

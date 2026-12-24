@@ -66,17 +66,17 @@ struct MainView: View {
         }
         .sheet(isPresented: $nav.showSettings) { SettingsView() }
         .sheet(item: $nav.modSheet) { mod in ModFullSheet(mod: mod) }
-        // Whatever a tap leads to, the agent or why it can't be opened, isn't under a sheet.
+        // Whatever a tap leads to, the agent, the review or why it can't be opened, isn't under a sheet.
         .onChange(of: store.taps) { closeSheets() }
         // Another core answered at this address: the same terminal names mean other agents there.
         .onChange(of: store.hello?.coreID) { old, new in
             if let old, let new, old != new { closeSheets(); nav.path = []; nav.selection = nil }
         }
-        .onChange(of: store.opening, initial: true) { _, a in
-            guard let a else { return }
+        .onChange(of: store.opening, initial: true) { _, route in
+            guard let route else { return }
             store.opening = nil
             closeSheets()
-            if nav.split ? nav.selection != .terminal(a) : nav.path.last != .terminal(a) { nav.open(.terminal(a)) }
+            if nav.split ? nav.selection != route || !nav.path.isEmpty : nav.path.last != route { nav.open(route) }
         }
         #if DEBUG
         .task(id: store.spaces.isEmpty) { debugOpen() }

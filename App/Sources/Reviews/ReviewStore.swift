@@ -33,6 +33,9 @@ final class ReviewStore {
     @ObservationIgnored private var open: Set<ReviewLoader.Place> = []
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var readAgain = false
+    /// Counts the reads of the index, and which of them the list is from.
+    @ObservationIgnored private var reads = 0
+    @ObservationIgnored private var lastRead = 0
 
     init() {
         var folder = URL.cachesDirectory.appending(path: "reviews")
@@ -56,6 +59,11 @@ final class ReviewStore {
         return i.cards.first { $0.id == place.card }
     }
 
+    /// The cards listed for a core, as far as this phone knows.
+    func ids(_ core: String) -> [String] {
+        if case .index(let i) = lists[core] { i.cards.map(\.id) } else { [] }
+    }
+
     /// Reads the index again. Calls during a read end in one more read.
     func refresh() {
         readAgain = true
@@ -77,11 +85,15 @@ final class ReviewStore {
     }
 
     /// False: it failed, though connected.
-    private func read() async -> Bool {
+    func read() async -> Bool {
         guard let app, let core, app.phase == .connected else { return true }
+        reads += 1
+        let number = reads
         do {
             let doc = try await document(app)
-            guard self.core == core else { return true }
+            // A tap reads too: an answer that was overtaken by a newer one says nothing new.
+            guard self.core == core, number > lastRead else { return true }
+            lastRead = number
             let list: List
             do {
                 let index = try ReviewIndex(json: doc)
