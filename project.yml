@@ -59,12 +59,20 @@ targets:
       - name: Bundle mods
         script: "\"${SRCROOT}/scripts/bundle-mods.sh\" || echo 'warning: mod bundling failed; using last bundled copies'"
         basedOnDependencyAnalysis: false
+    postBuildScripts:
+      - name: Hide build paths
+        script: "if [ \"$CONFIGURATION\" = Release ]; then \"${SRCROOT}/scripts/hide-build-paths.sh\" \"${TARGET_BUILD_DIR}/${EXECUTABLE_PATH}\"; fi"
+        inputFiles: ["$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"]
+        basedOnDependencyAnalysis: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(HERDR_BUNDLE_ID)
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_USER_SCRIPT_SANDBOXING: NO
+      configs:
+        Release:
+          DEPLOYMENT_POSTPROCESSING: YES  # strips debug symbols, which name the builder's folders; the dSYM keeps them
   HerdrUITests:
     type: bundle.ui-testing
     platform: iOS
